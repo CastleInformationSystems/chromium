@@ -12,6 +12,7 @@
 #import "components/content_settings/core/browser/host_content_settings_map.h"
 #import "components/content_settings/core/common/content_settings.h"
 #import "components/content_settings/core/common/content_settings_types.h"
+#import "components/prefs/pref_service.h"
 #import "ios/chrome/browser/content_settings/model/host_content_settings_map_factory.h"
 #import "ios/chrome/browser/jatter/jatter_environment.h"
 #import "ios/chrome/browser/jatter/rag_commands.h"
@@ -367,6 +368,9 @@ void RagIngestionTabHelper::OnPermissionCheckComplete(
   std::string host = info.canonical_host.empty() ? std::string(current_check_url_.host()) : info.canonical_host;
   std::string title = base::UTF16ToUTF8(web_state_->GetTitle());
 
+  // Check the FRE personalization preference
+  bool always_allow = profile->GetPrefs()->GetBoolean("jatter.always_allow_personalization");
+
   if (info.status == RagIngestionService::BackendStatus::kKnownAllowed) {
 #ifndef JATTER_PRODUCTION_MODE
     LOG(INFO) << "[RAG-iOS] Backend SSOT: Explicit ALLOW for " << host;
@@ -395,11 +399,17 @@ void RagIngestionTabHelper::OnPermissionCheckComplete(
 #endif
     RagIngestionService::UserPermission local_status = service->GetUserPermission(current_check_url_);
     
-    if (local_status == RagIngestionService::UserPermission::kGranted) {
+    // Evaluate explicit local grant OR global FRE auto-allow
+    if (local_status == RagIngestionService::UserPermission::kGranted || always_allow) {
 #ifndef JATTER_PRODUCTION_MODE
-      LOG(INFO) << "[RAG-iOS] Local fallback: ALLOWED.";
+      LOG(INFO) << "[RAG-iOS] Local fallback: ALLOWED (or Global Auto-Allow).";
       NSLog(@"[RAG-iOS] Local Allowed: Sending text to passive learning pipeline.");
 #endif      
+      // Auto-ingest if the backend didn't know about this allowed site
+      if (always_allow && local_status != RagIngestionService::UserPermission::kGranted) {
+        service->SetUserPermission(current_check_url_, RagIngestionService::UserPermission::kGranted);
+      }
+
       icon_state_ = IconState::kActive;
       UpdateLocationBarUI();
       

@@ -895,6 +895,10 @@ inline constexpr char kCrossPlatformPromosIOS16thActiveDay[] =
 // tracker event was fired.
 inline constexpr char kLastRecordedActiveDay[] = "ios.last_recorded_active_day";
 
+inline constexpr char kJatterAlwaysAllowPersonalization[] = "jatter.always_allow_personalization";
+inline constexpr char kJatterShowPlusUpgradeOnStartup[] = "jatter.show_plus_upgrade_on_startup";
+inline constexpr char kJatterIsPlusSubscriber[] = "jatter.is_plus_subscriber";
+
 }  // namespace prefs
 
 #endif  // IOS_CHROME_BROWSER_SHARED_MODEL_PREFS_PREF_NAMES_H_

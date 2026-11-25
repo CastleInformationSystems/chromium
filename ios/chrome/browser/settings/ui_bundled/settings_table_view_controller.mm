@@ -57,6 +57,7 @@
 #import "ios/chrome/browser/discover_feed/model/feed_constants.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
 #import "ios/chrome/browser/intelligence/features/features.h"
+#import "ios/chrome/browser/jatter/settings/jatter_ai_settings_table_view_controller.h"
 #import "ios/chrome/browser/language/model/language_model_manager_factory.h"
 #import "ios/chrome/browser/net/model/crurl.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
@@ -692,6 +693,8 @@ struct EnhancedSafeBrowsingActivePromoData
   // Google Services item.
   [model addItem:[self googleServicesCellItem]
       toSectionWithIdentifier:SettingsSectionIdentifierAccount];
+  [model addItem:[self jatterAiCellItem]
+      toSectionWithIdentifier:SettingsSectionIdentifierAccount];
 }
 
 // Adds the Enhanced Safe Browsing inline promo to promote ESB.
@@ -765,6 +768,15 @@ struct EnhancedSafeBrowsingActivePromoData
                            symbol:GetBrandedGoogleServicesSymbol()
             symbolBackgroundColor:nil
           accessibilityIdentifier:kSettingsGoogleServicesCellId];
+}
+
+- (TableViewItem*)jatterAiCellItem {
+  return [self detailItemWithType:SettingsItemTypeJatterAi
+                             text:@"Jatter AI"
+                       detailText:nil
+                           symbol:[UIImage imageNamed:@"jatter_mascot_settings_24dp"]
+            symbolBackgroundColor:nil
+          accessibilityIdentifier:@"kSettingsJatterAiCellId"];
 }
 
 - (TableViewItem*)defaultBrowserCellItem {
@@ -1250,6 +1262,10 @@ struct EnhancedSafeBrowsingActivePromoData
     case SettingsItemTypeGoogleServices:
       base::RecordAction(base::UserMetricsAction("Settings.GoogleServices"));
       [self showGoogleServices];
+      break;
+    case SettingsItemTypeJatterAi:
+      base::RecordAction(base::UserMetricsAction("Settings.JatterAi"));
+      controller = [[JatterAiSettingsTableViewController alloc] initWithProfile:_profile];
       break;
     case SettingsItemTypeDefaultBrowser: {
       base::RecordAction(

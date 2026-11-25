@@ -173,6 +173,10 @@
     case kSyncedSetUp:
     case kGuidedTour:
     case kSafariImport:
+    case kJatterWelcomeStep:
+    case kJatterSusiStep:
+    case kJatterLearnStep:
+    case kJatterPlusStep:
     case kStepsCompleted:
       NOTREACHED() << "Type of screen not supported." << static_cast<int>(type);
   }

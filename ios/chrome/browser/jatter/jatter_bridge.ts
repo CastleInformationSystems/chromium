@@ -19,3 +19,13 @@
         });
     }
 };
+
+(window as any).sendPrivateKeySignature = function(signature: string) {
+    const win = window as any;
+    if (win.webkit && win.webkit.messageHandlers && win.webkit.messageHandlers.jatterAuth) {
+        win.webkit.messageHandlers.jatterAuth.postMessage({
+            command: 'jatterAuth.sendPrivateKeySignature',
+            signature: signature
+        });
+    }
+};

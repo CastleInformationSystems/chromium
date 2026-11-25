@@ -20,6 +20,7 @@
   BOOL _isTracking;
   id<NSObject> _didBecomeActiveObserver;
   id<NSObject> _willResignActiveObserver;
+  id<NSObject> _defaultBrowserObserver;
 }
 
 - (instancetype)initWithService:(JatterAnalyticsService*)service {
@@ -51,6 +52,18 @@
                         [self onAppWillResignActive];
                       }];
 
+  __weak __typeof(self) weakSelf = self;
+  _defaultBrowserObserver =
+      [center addObserverForName:@"JatterDefaultBrowserSetNotification"
+                          object:nil
+                           queue:[NSOperationQueue mainQueue]
+                      usingBlock:^(NSNotification* note) {
+                        __typeof(self) strongSelf = weakSelf;
+                        if (strongSelf && strongSelf->_service) {
+                          strongSelf->_service->RecordDefaultBrowserSet();
+                        }
+                      }];
+
   if ([UIApplication sharedApplication].applicationState == UIApplicationStateActive) {
     [self onAppDidBecomeActive];
   }
@@ -60,13 +73,20 @@
   if (!_isTracking) {
     _sessionStartTime = base::TimeTicks::Now();
     _isTracking = YES;
+    
+    if (_service) {
+      _service->RecordSessionStarted();
+    }
   }
 }
 
 - (void)onAppWillResignActive {
   if (_isTracking && _service) {
     base::TimeDelta duration = base::TimeTicks::Now() - _sessionStartTime;
-    _service->RecordSessionEnded(duration);
+    // Only record if the session was at least 1 second long
+    if (duration >= base::Seconds(1)) {
+      _service->RecordSessionEnded(duration);
+    }
     _isTracking = NO;
   }
 }
@@ -81,6 +101,10 @@
   if (_willResignActiveObserver) {
     [center removeObserver:_willResignActiveObserver];
     _willResignActiveObserver = nil;
+  }
+  if (_defaultBrowserObserver) {
+    [center removeObserver:_defaultBrowserObserver];
+    _defaultBrowserObserver = nil;
   }
   _service = nullptr;
 }

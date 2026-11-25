@@ -90,6 +90,7 @@
 #import "ios/chrome/browser/intelligence/bwg/model/bwg_service_factory.h"
 #import "ios/chrome/browser/intelligence/persist_tab_context/model/page_content_cache_service_factory.h"
 #import "ios/chrome/browser/invalidation/model/ios_chrome_profile_invalidation_provider_factory.h"
+#import "ios/chrome/browser/jatter/jatter_firebase_client_factory.h"
 #import "ios/chrome/browser/jatter/rag_ingestion_service_factory.h"
 #import "ios/chrome/browser/jatter/analytics/jatter_analytics_service_factory.h"
 #import "ios/chrome/browser/language/model/accept_languages_service_factory.h"
@@ -374,6 +375,7 @@ void EnsureProfileKeyedServiceFactoriesBuilt() {
   PushNotificationProfileServiceFactory::GetInstance();
   RagIngestionServiceFactory::GetInstance();
   JatterAnalyticsServiceFactory::GetInstance();
+  JatterFirebaseClientFactory::GetInstance();
   ReadingListDownloadServiceFactory::GetInstance();
   ReadingListModelFactory::GetInstance();
   RealTimeUrlLookupServiceFactory::GetInstance();

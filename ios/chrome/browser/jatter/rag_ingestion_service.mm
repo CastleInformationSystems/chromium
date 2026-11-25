@@ -23,9 +23,10 @@
 #import "components/content_settings/core/common/content_settings_types.h"
 #import "components/favicon/core/favicon_service.h"
 #import "components/keyed_service/core/service_access_type.h"
-#import "crypto/random.h"
 #import "ios/chrome/browser/content_settings/model/host_content_settings_map_factory.h"
 #import "ios/chrome/browser/favicon/model/favicon_service_factory.h"
+#import "ios/chrome/browser/jatter/jatter_encryptor.h"
+#import "ios/chrome/browser/jatter/jatter_token_storage.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/browser/browser_list.h"
 #import "ios/chrome/browser/shared/model/browser/browser_list_factory.h"
@@ -36,8 +37,6 @@
 #import "services/network/public/cpp/resource_request.h"
 #import "services/network/public/cpp/shared_url_loader_factory.h"
 #import "services/network/public/mojom/url_response_head.mojom.h"
-#import "third_party/boringssl/src/include/openssl/cipher.h"
-#import "third_party/boringssl/src/include/openssl/evp.h"
 #import "third_party/re2/src/re2/re2.h"
 #import "ui/gfx/codec/png_codec.h"
 #import "ui/gfx/image/image_skia.h"
@@ -194,7 +193,26 @@ void RagIngestionService::OnBackendResponse(
   }
 
   if (const std::string* host = dict.FindString("canonicalHost")) info.canonical_host = *host;
-  if (const std::string* name = dict.FindString("siteName")) info.site_name = *name;
+  
+  if (const std::string* name = dict.FindString("siteName")) {
+    info.site_name = *name;
+
+    // Site Decryption Logic
+    bool is_encrypted = dict.FindBool("siteNameIsEncrypted").value_or(false);
+    bool can_decrypt = dict.FindBool("canDecrypt").value_or(false);
+    
+    if (is_encrypted && can_decrypt) {
+      std::optional<std::string> pk = JatterTokenStorage::GetOrCreate(profile_)->GetPrivateKey();
+      if (pk) {
+        std::optional<std::string> decrypted = JatterEncryptor::Decrypt(*name, *pk);
+        if (decrypted) {
+          info.site_name = *decrypted;
+        } else if (!info.canonical_host.empty()) {
+          info.site_name = info.canonical_host; // Decryption failed, fallback to plaintext host
+        }
+      }
+    }
+  } 
     
   info.can_prompt = dict.FindBool("canPrompt").value_or(false);
   info.last_success_at_ms = dict.FindDouble("lastSuccessAtMs").value_or(0);
@@ -512,13 +530,18 @@ std::string RagIngestionService::ExtractIconUrl(const std::string& html, const G
 // FLOW C: PASSIVE LEARNING PIPELINE
 // ===========================================================================
 
-void RagIngestionService::SetPrivateKey(const std::string& private_key_base64) {
-  if (!private_key_base64.empty()) {
-#ifndef JATTER_PRODUCTION_MODE
-    LOG(INFO) << "[RAG-iOS] Private Key set.";
-#endif
+std::string RagIngestionService::GetRawPrivateKeyBase64() const {
+  if (auto* storage = JatterTokenStorage::GetOrCreate(profile_)) {
+    return storage->GetRawPrivateKey().value_or("");
   }
-  private_key_base64_ = private_key_base64;
+  return "";
+}
+
+std::string RagIngestionService::GetPrivateKeyBase64() const {
+  if (auto* storage = JatterTokenStorage::GetOrCreate(profile_)) {
+    return storage->GetPrivateKey().value_or("");
+  }
+  return "";
 }
 
 std::string RagIngestionService::FilterMhtmlToTextOnly(const std::string& mhtml) {
@@ -656,7 +679,8 @@ void RagIngestionService::StartPassiveLearningPipeline(const GURL& url,
                                                        const std::string& page_title,
                                                        const std::string& inner_text) {
   if (!network_client_) return;
-  if (private_key_base64_.empty()) {
+  
+  if (GetRawPrivateKeyBase64().empty()) {
 #ifndef JATTER_PRODUCTION_MODE
     LOG(WARNING) << "[RAG-iOS] Cannot start passive learning: Private key is missing.";
 #endif
@@ -760,7 +784,7 @@ std::vector<std::string> RagIngestionService::EncryptChunks(
   std::vector<std::string> encrypted_chunks;
 
   std::string raw_key;
-  if (!base::Base64Decode(private_key_base64_, &raw_key)) {
+  if (!base::Base64Decode(GetRawPrivateKeyBase64(), &raw_key)) {
     return encrypted_chunks;
   }
 
@@ -769,41 +793,10 @@ std::vector<std::string> RagIngestionService::EncryptChunks(
   }
 
   for (const std::string& chunk : chunks) {
-    std::vector<uint8_t> iv_bytes(16);
-    crypto::RandBytes(iv_bytes);
-    std::string iv(iv_bytes.begin(), iv_bytes.end());
-
-    size_t block_size = 16;
-    uint8_t pad_val = block_size - (chunk.length() % block_size);
-    std::string padded_chunk = chunk;
-    padded_chunk.append(pad_val, static_cast<char>(pad_val));
-
-    bssl::ScopedEVP_CIPHER_CTX ctx;
-
-    if (!EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_ctr(), nullptr, 
-                            reinterpret_cast<const uint8_t*>(raw_key.data()), 
-                            reinterpret_cast<const uint8_t*>(iv.data()))) {
-        return std::vector<std::string>(); 
+    std::string encrypted = JatterEncryptor::Encrypt(chunk, raw_key);
+    if (!encrypted.empty()) {
+      encrypted_chunks.push_back(encrypted);
     }
-
-    if (!ctx.get()) {
-        return std::vector<std::string>();
-    }
-
-    std::vector<uint8_t> ciphertext(padded_chunk.size() + block_size);
-    int out_len1 = 0;
-    int out_len2 = 0;
-
-    EVP_EncryptUpdate(ctx.get(), ciphertext.data(), &out_len1,
-                      reinterpret_cast<const uint8_t*>(padded_chunk.data()),
-                      padded_chunk.size());
-    EVP_EncryptFinal_ex(ctx.get(), 
-                        base::span(ciphertext).subspan(base::checked_cast<size_t>(out_len1)).data(), 
-                        &out_len2);
-
-    std::string cipher_str(ciphertext.begin(), ciphertext.begin() + out_len1 + out_len2);
-    std::string combined = base::Base64Encode(iv) + ":" + base::Base64Encode(cipher_str);
-    encrypted_chunks.push_back(combined);
   }
 
   return encrypted_chunks;
@@ -815,7 +808,7 @@ std::string RagIngestionService::EncryptSingleString(const std::string& clear_te
   }
 
   std::string raw_key;
-  if (!base::Base64Decode(private_key_base64_, &raw_key)) {
+  if (!base::Base64Decode(GetRawPrivateKeyBase64(), &raw_key)) {
     return "";
   }
 
@@ -823,38 +816,5 @@ std::string RagIngestionService::EncryptSingleString(const std::string& clear_te
     return "";
   }
 
-  std::vector<uint8_t> iv_bytes(16);
-  crypto::RandBytes(iv_bytes);
-  std::string iv(iv_bytes.begin(), iv_bytes.end());
-
-  size_t block_size = 16;
-  uint8_t pad_val = block_size - (clear_text.length() % block_size);
-  std::string padded_text = clear_text;
-  padded_text.append(pad_val, static_cast<char>(pad_val));
-
-  bssl::ScopedEVP_CIPHER_CTX ctx;
-  if (!EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_ctr(), nullptr, 
-                          reinterpret_cast<const uint8_t*>(raw_key.data()), 
-                          reinterpret_cast<const uint8_t*>(iv.data()))) {
-    return ""; 
-  }
-
-  if (!ctx.get()) {
-    return "";
-  }
-
-  std::vector<uint8_t> ciphertext(padded_text.size() + block_size);
-  int out_len1 = 0;
-  int out_len2 = 0;
-
-  EVP_EncryptUpdate(ctx.get(), ciphertext.data(), &out_len1,
-                    reinterpret_cast<const uint8_t*>(padded_text.data()),
-                    padded_text.size());
-                    
-  EVP_EncryptFinal_ex(ctx.get(), 
-                      base::span(ciphertext).subspan(base::checked_cast<size_t>(out_len1)).data(), 
-                      &out_len2);
-
-  std::string cipher_str(ciphertext.begin(), ciphertext.begin() + out_len1 + out_len2);
-  return base::Base64Encode(iv) + ":" + base::Base64Encode(cipher_str);
+  return JatterEncryptor::Encrypt(clear_text, raw_key);
 }

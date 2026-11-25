@@ -69,7 +69,8 @@ class RagIngestionService : public KeyedService,
       base::OnceCallback<void(BackendPermissionInfo)> callback);
 
   // --- FLOW C: INGESTION ---
-  void SetPrivateKey(const std::string& private_key_base64);
+  std::string GetRawPrivateKeyBase64() const; 
+  std::string GetPrivateKeyBase64() const;
 
   // Starts the 4-step pipeline: Chunk -> Embed -> Encrypt -> Ingest
   void StartPassiveLearningPipeline(const GURL& url, 
@@ -148,7 +149,6 @@ class RagIngestionService : public KeyedService,
   std::set<std::unique_ptr<network::SimpleURLLoader>, base::UniquePtrComparator> metadata_loaders_;
   std::unique_ptr<RagIngestionNetworkClient> network_client_;
   
-  std::string private_key_base64_;
   bool is_updating_from_backend_ = false; 
 
   base::WeakPtrFactory<RagIngestionService> weak_factory_{this};

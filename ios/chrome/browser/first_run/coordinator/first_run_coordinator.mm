@@ -14,6 +14,7 @@
 #import "components/feature_engagement/public/event_constants.h"
 #import "components/feature_engagement/public/tracker.h"
 #import "components/metrics/metrics_service.h"
+#import "components/prefs/pref_service.h"
 #import "components/signin/public/base/signin_metrics.h"
 #import "ios/chrome/browser/authentication/fullscreen_signin_screen/coordinator/fullscreen_signin_screen_coordinator.h"
 #import "ios/chrome/browser/authentication/history_sync/coordinator/history_sync_coordinator.h"
@@ -30,16 +31,27 @@
 #import "ios/chrome/browser/first_run/public/features.h"
 #import "ios/chrome/browser/first_run/public/first_run_screen_delegate.h"
 #import "ios/chrome/browser/first_run/public/first_run_util.h"
+#import "ios/chrome/browser/jatter/jatter_environment.h"
+#import "ios/chrome/browser/jatter/first_run/jatter_welcome_coordinator.h"
+#import "ios/chrome/browser/jatter/first_run/jatter_susi_coordinator.h"
+#import "ios/chrome/browser/jatter/first_run/jatter_learn_coordinator.h"
+#import "ios/chrome/browser/jatter/first_run/jatter_plus_coordinator.h"
 #import "ios/chrome/browser/screen/ui_bundled/screen_provider.h"
 #import "ios/chrome/browser/screen/ui_bundled/screen_type.h"
 #import "ios/chrome/browser/search_engine_choice/coordinator/search_engine_choice_coordinator.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
+#import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
+#import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/new_tab_page_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/url_loading/model/url_loading_browser_agent.h"
+#import "ios/chrome/browser/url_loading/model/url_loading_params.h"
 #import "ios/public/provider/chrome/browser/signin/choice_api.h"
+#import "ios/web/public/navigation/navigation_manager.h"
+#import "ios/web/public/web_state.h"
 
 namespace first_run {
 
@@ -184,6 +196,23 @@ class FirstRunCoordinatorMetricsHelper final {
                           NewTabPageCommands) presentFeedSwipeFirstRunBubble];
     }
 
+    PrefService* prefs = self.browser->GetProfile()->GetPrefs();
+    if (prefs && prefs->GetBoolean(prefs::kJatterShowPlusUpgradeOnStartup)) {
+      prefs->SetBoolean(prefs::kJatterShowPlusUpgradeOnStartup, false);
+      GURL plusUrl(std::string(jatter::kAppUrl) + "/upgrade");  // adjust path if needed
+      UrlLoadingBrowserAgent::FromBrowser(self.browser)
+          ->Load(UrlLoadParams::InCurrentTab(plusUrl));
+      return;
+    }
+
+    // Refresh the initial tab so it picks up the auth session from SUSI.
+    web::WebState* active_web_state =
+        self.browser->GetWebStateList()->GetActiveWebState();
+    if (active_web_state && active_web_state->GetNavigationManager()) {
+      active_web_state->GetNavigationManager()->Reload(
+          web::ReloadType::NORMAL, /*check_for_repost=*/false);
+    }
+
     return;
   }
   self.childCoordinator = [self createChildCoordinatorWithScreenType:type];
@@ -245,6 +274,30 @@ class FirstRunCoordinatorMetricsHelper final {
                                        browser:self.browser];
       lensAnimatedPromoCoordinator.firstRunDelegate = self;
       return lensAnimatedPromoCoordinator;
+    }
+    case kJatterWelcomeStep: {
+      return [[JatterWelcomeCoordinator alloc] 
+          initWithBaseNavigationController:_navigationController
+                                   browser:self.browser
+                                  delegate:self];
+    }
+    case kJatterSusiStep: {
+      return [[JatterSusiCoordinator alloc] 
+          initWithBaseNavigationController:_navigationController
+                                   browser:self.browser
+                                  delegate:self];
+    }
+    case kJatterLearnStep: {
+      return [[JatterLearnCoordinator alloc] 
+          initWithBaseNavigationController:_navigationController
+                                   browser:self.browser
+                                  delegate:self];
+    }
+    case kJatterPlusStep: {
+      return [[JatterPlusCoordinator alloc] 
+          initWithBaseNavigationController:_navigationController
+                                   browser:self.browser
+                                  delegate:self];
     }
     case kDockingPromo:
     case kSyncedSetUp:

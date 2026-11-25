@@ -1,4 +1,4 @@
-// Copyright 2026 The Chromium Authors
+// Copyright 2024 The Chromium Authors
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
@@ -15,15 +15,18 @@
 #include "base/values.h"
 #include "url/gurl.h"
 
-class ProfileIOS;
+namespace network {
+class SimpleURLLoader;
+struct ResourceRequest;
+}  // namespace network
 
-extern const char kRagIngestionProfileGuidPref[];
+class ProfileIOS;
 
 // Data structure matching the 'SetIngestionPermissionParams' TS definition.
 struct RagSiteMetadata {
   RagSiteMetadata();
-  RagSiteMetadata(const RagSiteMetadata&);
-  RagSiteMetadata(RagSiteMetadata&&);
+  RagSiteMetadata(const RagSiteMetadata&); // Copy constructor
+  RagSiteMetadata(RagSiteMetadata&&);      // Move constructor
   ~RagSiteMetadata();
 
   RagSiteMetadata& operator=(const RagSiteMetadata&);
@@ -44,7 +47,8 @@ enum class RagPermissionStatus {
   kUndecided
 };
 
-// Handles all raw HTTP communication with the RAG Server for iOS.
+// Handles all raw HTTP communication with the RAG Server.
+// Uses JatterTokenStorage for Auth headers and PrefService for persistent device ID.
 class RagIngestionNetworkClient {
  public:
   using ApiCallback = base::OnceCallback<void(std::optional<base::Value>)>;
@@ -52,13 +56,18 @@ class RagIngestionNetworkClient {
   explicit RagIngestionNetworkClient(ProfileIOS* profile);
   ~RagIngestionNetworkClient();
 
+  // --- Flow A APIs (Discovery & Permissions) ---
+  
   // API: POST /getIngestionPermission
   void CheckDomainPermission(const GURL& url, ApiCallback callback);
 
   // API: POST /setIngestionPermission
+  // Sends the user's decision + metadata to the backend.
   void SetIngestionPermission(const GURL& url, 
                               RagPermissionStatus permission,
                               const RagSiteMetadata& metadata);
+
+  // --- Flow C APIs (Passive Learning) ---
 
   // API: POST /chunkDocument
   void ChunkDocument(const GURL& url, 
@@ -68,15 +77,18 @@ class RagIngestionNetworkClient {
                      ApiCallback callback);
 
   // API: POST /embedChunks
+  // Sends the text chunks to be converted into numerical vectors.
   void EmbedChunks(const std::vector<std::string>& chunks, ApiCallback callback);
 
-  // API: POST /ingestResource
+  // API: POST /ingestDocument
+  // Submits the final encrypted chunks and their corresponding vectors to the backend.
   void IngestDocument(const GURL& url,
                       const std::vector<std::string>& encrypted_chunks,
                       const std::vector<std::vector<double>>& vectors,
                       base::OnceClosure callback);
-
-  // API: POST /ingestDocument (Multipart upload)
+  
+  // API: POST /ingestDocument
+  // Submits the raw file (MHTML, PDF, DOCX, etc.) as multipart/form-data.
   void UploadRawDocument(const GURL& url,
                          const std::string& page_title,
                          const std::string& file_bytes,
@@ -85,21 +97,25 @@ class RagIngestionNetworkClient {
                          ApiCallback callback);
 
   // API: POST /ingestEncryptedDocumentText
+  // Submits the modified DocumentText JSON containing the encrypted text records.
   void IngestEncryptedDocument(const GURL& url,
                                base::DictValue document_text_json,
                                base::OnceClosure callback);
 
  private:
+  // Helper to get or generate the persistent GUID for this profile/device.
   std::string GetProfileGuid() const;
-  
-  // Base request for JSON
+
+  // Helper to match server's siteId logic (MD5 of Origin)
+  std::string GenerateSiteId(const GURL& url) const;
+
   void MakeAuthorizedRequest(
       const GURL& endpoint,
       const std::string& method,
       std::optional<base::DictValue> payload,
       ApiCallback callback);
   
-  // Core request for Strings / Multipart
+  // Core Overload: Accepts raw string payloads and custom Content-Types
   void MakeAuthorizedRequest(
       const GURL& endpoint,
       const std::string& method,

@@ -20,6 +20,10 @@ typedef NS_ENUM(NSInteger, ScreenType) {
   kSyncedSetUp,
   kGuidedTour,
   kSafariImport,
+  kJatterWelcomeStep, // 1
+  kJatterSusiStep,    // 2
+  kJatterLearnStep,   // 3
+  kJatterPlusStep,    // 4
   // It isn't a screen, but a signal that no more screen should be
   // presented.
   kStepsCompleted,

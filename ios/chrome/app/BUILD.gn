@@ -9,6 +9,7 @@ import("//build/config/apple/mobile_config.gni")
 import("//build/config/ios/config.gni")
 import("//build/config/ios/ios_sdk.gni")
 import("//build/config/ios/rules.gni")
+import("//build/config/jatter_args.gni")
 import("//build/ios/extension_bundle_data.gni")
 import("//ios/build/chrome_build.gni")
 import("//ios/build/config.gni")
@@ -342,6 +343,12 @@ tweak_info_plist("info_plist") {
 
 compile_entitlements("entitlements") {
   entitlements_templates = [ "resources/Chrome.entitlements" ]
+  if (jatter_build_environment != "development" &&
+      jatter_build_environment != "staging") {
+    entitlements_templates += [
+      "//ios/chrome/browser/jatter/resources/jatter_web_browser.entitlements",
+    ]
+  }
   if (ios_chrome_entitlements_additions != []) {
     entitlements_templates += ios_chrome_entitlements_additions
   }

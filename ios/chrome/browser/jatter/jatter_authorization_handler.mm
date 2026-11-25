@@ -6,6 +6,8 @@
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
+#import "ios/chrome/browser/jatter/jatter_firebase_client.h"
+#import "ios/chrome/browser/jatter/jatter_firebase_client_factory.h"
 #include "ios/chrome/browser/jatter/jatter_environment.h"
 #include "ios/chrome/browser/jatter/jatter_token_storage.h"
 #include "ios/chrome/browser/jatter/rag_ingestion_service.h"
@@ -64,12 +66,14 @@ void JatterAuthorizationHandler::OnJsMessageReceived(
 #ifndef JATTER_PRODUCTION_MODE
   LOG(INFO) << "[JatterAuth] Processing command: " << *command;
 #endif
+  
   if (*command == "jatterAuth.sendToken") {
     const std::string* token = message.GetDict().FindString("token");
     if (token) {
 #ifndef JATTER_PRODUCTION_MODE
-      NSLog(@"[JatterAuth] token - %s", token->c_str());
-      LOG(INFO) << "[JatterAuth] SUCCESS: Extracted token from JS payload: " << *token;
+      // Masking the raw token for security, logging the length for debugging
+      NSLog(@"[JatterAuth] Token received (length: %zu)", token->length());
+      LOG(INFO) << "[JatterAuth] SUCCESS: Extracted token from JS payload.";
 #endif
       SendCustomTokenRequest(*token, jatter::kFirebaseApiKey);
     } 
@@ -83,23 +87,34 @@ void JatterAuthorizationHandler::OnJsMessageReceived(
     const std::string* pk = message.GetDict().FindString("privateKey");
     if (pk) {
 #ifndef JATTER_PRODUCTION_MODE
-      NSLog(@"[JatterAuth] Received private key.");
+      NSLog(@"[JatterAuth] Received private key (length: %zu). Storing via OSCrypt...", pk->length());
 #endif
       if (web_state_) {
         ProfileIOS* profile = ProfileIOS::FromBrowserState(web_state_->GetBrowserState());
-        RagIngestionService* service = RagIngestionServiceFactory::GetForProfile(profile);
-        
-        if (service) {
-          service->SetPrivateKey(*pk);
+        // Route to JatterTokenStorage to match desktop architecture
+        if (profile) {
+          JatterTokenStorage::GetOrCreate(profile)->SetPrivateKey(*pk);
 #ifndef JATTER_PRODUCTION_MODE
-          LOG(INFO) << "[JatterAuth] Successfully routed private key to RagIngestionService.";
+          LOG(INFO) << "[JatterAuth] Successfully routed private key to JatterTokenStorage.";
 #endif
         }
-#ifndef JATTER_PRODUCTION_MODE 
-        else {
-          LOG(WARNING) << "[JatterAuth] Ignored SendPrivateKey: RagIngestionService is null (Incognito).";
-        }
+      }
+    }
+  } 
+  else if (*command == "jatterAuth.sendPrivateKeySignature") {
+    const std::string* signature = message.GetDict().FindString("signature");
+    if (signature) {
+#ifndef JATTER_PRODUCTION_MODE
+      NSLog(@"[JatterAuth] Received private key signature (length: %zu). Pairing in OSCrypt...", signature->length());
 #endif
+      if (web_state_) {
+        ProfileIOS* profile = ProfileIOS::FromBrowserState(web_state_->GetBrowserState());
+        if (profile) {
+          JatterTokenStorage::GetOrCreate(profile)->SetPrivateKeySignature(*signature);
+#ifndef JATTER_PRODUCTION_MODE
+          LOG(INFO) << "[JatterAuth] Successfully routed signature to JatterTokenStorage.";
+#endif
+        }
       }
     }
   }
@@ -175,9 +190,14 @@ void JatterAuthorizationHandler::OnDownloadComplete(
 #endif      
       JatterTokenStorage* storage = JatterTokenStorage::GetOrCreate(profile_);
       storage->SetTokens(*id_token, *refresh_token);
+
+      if (JatterFirebaseClient* client = JatterFirebaseClientFactory::GetForProfile(profile_)) {
+        client->SetAuthReady();
+      }
 #ifndef JATTER_PRODUCTION_MODE      
       NSLog(@"[JatterAuth] Tokens successfully pushed to storage!");
-#endif
+      NSLog(@"[JatterAuth] SetAuthReady triggered. Pending duration tasks will now flush.");
+#endif      
     }
 #ifndef JATTER_PRODUCTION_MODE    
     else {

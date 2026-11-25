@@ -30,6 +30,8 @@
 #import "ios/chrome/browser/data_import/ui/import_data_item_table_view.h"
 #import "ios/chrome/browser/favicon/model/ios_chrome_favicon_loader_factory.h"
 #import "ios/chrome/browser/history/model/history_service_factory.h"
+#import "ios/chrome/browser/jatter/jatter_firebase_client.h"
+#import "ios/chrome/browser/jatter/jatter_firebase_client_factory.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_account_password_store_factory.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_profile_password_store_factory.h"
 #import "ios/chrome/browser/reading_list/model/reading_list_model_factory.h"
@@ -237,9 +239,18 @@ constexpr NSInteger kExpectedItemsCount = 4;
   CHECK_NE(self.importStage, SafariDataImportStage::kImported)
       << "No next import stage.";
   int nextImportStageInt = static_cast<int>(self.importStage) + 1;
-  _containerViewController.email = self.mediator.email;
-  _containerViewController.importStage =
+  SafariDataImportStage nextStage =
       static_cast<SafariDataImportStage>(nextImportStageInt);
+  _containerViewController.email = self.mediator.email;
+  _containerViewController.importStage = nextStage;
+
+  if (nextStage == SafariDataImportStage::kImported && self.profile) {
+    ProfileIOS* profile = self.profile->GetOriginalProfile();
+    if (JatterFirebaseClient* client =
+            JatterFirebaseClientFactory::GetForProfile(profile)) {
+      client->UploadImportedHistory(profile);
+    }
+  }
 }
 
 - (void)resetToInitialImportStage:(DataImportResetReason)reason {

@@ -24,6 +24,9 @@ class JatterAnalyticsServiceFactory : public ProfileKeyedServiceFactoryIOS {
 
   JatterAnalyticsServiceFactory();
   ~JatterAnalyticsServiceFactory() override;
+  
+  void RegisterProfilePrefs(
+      user_prefs::PrefRegistrySyncable* registry) override;
 
   // ProfileKeyedServiceFactoryIOS implementation:
   std::unique_ptr<KeyedService> BuildServiceInstanceFor(

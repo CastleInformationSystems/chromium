@@ -1,0 +1,35 @@
+source_set("first_run") {
+  sources = [
+    "jatter_learn_coordinator.h",
+    "jatter_learn_coordinator.mm",
+    "jatter_learn_view_controller.h",
+    "jatter_learn_view_controller.mm",
+    "jatter_plus_coordinator.h",
+    "jatter_plus_coordinator.mm",
+    "jatter_plus_view_controller.h",
+    "jatter_plus_view_controller.mm",
+    "jatter_susi_coordinator.h",
+    "jatter_susi_coordinator.mm",
+    "jatter_susi_view_controller.h",
+    "jatter_susi_view_controller.mm",
+    "jatter_welcome_coordinator.h",
+    "jatter_welcome_coordinator.mm",
+    "jatter_welcome_view_controller.h",
+    "jatter_welcome_view_controller.mm",
+  ]
+  deps = [
+    "//base",
+    "//components/prefs",
+    "//ios/chrome/browser/default_browser/model:utils",
+    "//ios/chrome/browser/first_run/public:screen_delegate",
+    "//ios/chrome/browser/jatter", # For jatter_environment.h and auth handler
+    "//ios/chrome/browser/shared/coordinator/chrome_coordinator",
+    "//ios/chrome/browser/shared/model/browser",
+    "//ios/chrome/browser/shared/model/prefs:pref_names",
+    "//ios/chrome/browser/shared/model/profile",
+    "//ios/chrome/common/ui/button_stack",
+    "//ios/chrome/common/ui/promo_style",
+    "//ios/web/public",
+    "//ios/web/public/navigation",
+  ]
+}

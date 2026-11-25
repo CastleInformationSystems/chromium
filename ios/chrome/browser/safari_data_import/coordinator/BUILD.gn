@@ -85,6 +85,7 @@ source_set("import_coordinator") {
     "//ios/chrome/browser/favicon/model",
     "//ios/chrome/browser/first_run/public:constants",
     "//ios/chrome/browser/history/model",
+    "//ios/chrome/browser/jatter:jatter_core",
     "//ios/chrome/browser/ntp/model:set_up_list_item_type",
     "//ios/chrome/browser/ntp/model:set_up_list_prefs",
     "//ios/chrome/browser/passwords/model:store_factory",

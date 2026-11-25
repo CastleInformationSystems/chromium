@@ -43,6 +43,7 @@ class JatterAnalyticsService : public KeyedService {
 
   // Called by platform hooks/bridges
   void RecordSessionEnded(base::TimeDelta session_length);
+  void RecordSessionStarted();
 
   void RecordNavigationEvent();
   void RecordDefaultBrowserSet();
@@ -53,6 +54,8 @@ class JatterAnalyticsService : public KeyedService {
   void FlushEvents();
   void OnFlushCompleted(std::optional<std::string> response_body);
   std::string GetOrCreateClientId();
+  
+  void SaveQueueToPrefs();
 
   // Platform-specific hooks
   void StartPlatformSessionTracking();
@@ -64,6 +67,13 @@ class JatterAnalyticsService : public KeyedService {
   base::ListValue event_queue_;
   size_t queued_event_count_ = 0;
   base::RepeatingTimer flush_timer_;
+
+  int64_t session_id_ = 0;
+  int session_number_ = 0;
+  base::TimeTicks session_start_time_;
+  base::TimeTicks last_event_time_;
+  
+  base::ListValue in_flight_events_; // Holds events actively uploading (C6)
 
   std::unique_ptr<JatterSessionObserverBridge, BridgeDeleter> session_observer_bridge_;
 

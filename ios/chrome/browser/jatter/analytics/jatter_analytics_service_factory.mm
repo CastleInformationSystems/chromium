@@ -4,7 +4,9 @@
 
 #include "ios/chrome/browser/jatter/analytics/jatter_analytics_service_factory.h"
 
+#include "components/pref_registry/pref_registry_syncable.h"
 #include "ios/chrome/browser/jatter/analytics/jatter_analytics_service.h"
+#include "ios/chrome/browser/jatter/jatter_firebase_client_factory.h"
 #include "ios/chrome/browser/shared/model/profile/profile_ios.h"
 
 // static
@@ -21,8 +23,18 @@ JatterAnalyticsServiceFactory* JatterAnalyticsServiceFactory::GetInstance() {
   return instance.get();
 }
 
+void JatterAnalyticsServiceFactory::RegisterProfilePrefs(
+    user_prefs::PrefRegistrySyncable* registry) {
+  // Delegates to the static method you already wrote in the service
+  JatterAnalyticsService::RegisterProfilePrefs(registry);
+}
+
 JatterAnalyticsServiceFactory::JatterAnalyticsServiceFactory()
-    : ProfileKeyedServiceFactoryIOS("JatterAnalyticsService") {
+    : ProfileKeyedServiceFactoryIOS("JatterAnalyticsService",
+                                    ProfileSelection::kNoInstanceInIncognito,
+                                    ServiceCreation::kCreateWithProfile,
+                                    TestingCreation::kNoServiceForTests) {
+  DependsOn(JatterFirebaseClientFactory::GetInstance());
 }
 
 JatterAnalyticsServiceFactory::~JatterAnalyticsServiceFactory() = default;

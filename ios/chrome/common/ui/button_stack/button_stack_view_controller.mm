@@ -23,7 +23,7 @@ const CGFloat kButtonSpacing = 8.0;
 // Default bottom margin for the button stack.
 const CGFloat kButtonStackBottomMargin = 20.0;
 // Legacy bottom margin for the button stack.
-const CGFloat kLegacyButtonStackBottomMargin = 0.0;
+// const CGFloat kLegacyButtonStackBottomMargin = 0.0;
 
 // Inset for the content view at the bottom, used when
 // `_addsContentViewBottomInset` is YES.
@@ -379,17 +379,17 @@ typedef NS_ENUM(NSInteger, ButtonStackButtonPosition) {
                                  action:@selector(handleSecondaryAction)
                        forControlEvents:UIControlEventTouchUpInside];
 
-  // The order of the primary and secondary buttons can be swapped based on this
-  // feature flag.
-  if (app_group::IsConfirmationButtonSwapOrderEnabled()) {
+  // // The order of the primary and secondary buttons can be swapped based on this
+  // // feature flag.
+  // if (app_group::IsConfirmationButtonSwapOrderEnabled()) {
     [_actionStackView addArrangedSubview:self.tertiaryActionButton];
     [_actionStackView addArrangedSubview:self.secondaryActionButton];
     [_actionStackView addArrangedSubview:self.primaryActionButton];
-  } else {
-    [_actionStackView addArrangedSubview:self.tertiaryActionButton];
-    [_actionStackView addArrangedSubview:self.primaryActionButton];
-    [_actionStackView addArrangedSubview:self.secondaryActionButton];
-  }
+  // } else {
+  //   [_actionStackView addArrangedSubview:self.tertiaryActionButton];
+  //   [_actionStackView addArrangedSubview:self.primaryActionButton];
+  //   [_actionStackView addArrangedSubview:self.secondaryActionButton];
+  // }
 
   [self.view addSubview:_actionStackView];
 }
@@ -408,18 +408,20 @@ typedef NS_ENUM(NSInteger, ButtonStackButtonPosition) {
                         withString:_configuration.tertiaryActionString
                              style:_configuration.tertiaryButtonStyle];
 
-  BOOL useLegacyBottomMargin = NO;
-  if (@available(iOS 26, *)) {
-  } else {
-    if (!app_group::IsConfirmationButtonSwapOrderEnabled()) {
-      if (!_secondaryActionButton.hidden) {
-        useLegacyBottomMargin = YES;
-      }
-    }
-  }
-  self.actionStackBottomMargin = useLegacyBottomMargin
-                                     ? kLegacyButtonStackBottomMargin
-                                     : kButtonStackBottomMargin;
+  // BOOL useLegacyBottomMargin = NO;
+  // if (@available(iOS 26, *)) {
+  // } else {
+  //   if (!app_group::IsConfirmationButtonSwapOrderEnabled()) {
+  //     if (!_secondaryActionButton.hidden) {
+  //       useLegacyBottomMargin = YES;
+  //     }
+  //   }
+  // }
+  // self.actionStackBottomMargin = useLegacyBottomMargin
+  //                                    ? kLegacyButtonStackBottomMargin
+  //                                    : kButtonStackBottomMargin;
+
+  self.actionStackBottomMargin = kButtonStackBottomMargin;
 
   [self updateScrollContainerBottomConstraintPriority];
   [self reconfigureBottomConstraint];

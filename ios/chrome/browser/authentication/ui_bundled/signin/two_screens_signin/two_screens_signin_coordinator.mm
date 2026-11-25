@@ -219,6 +219,10 @@ using base::UserMetricsAction;
     case kSyncedSetUp:
     case kGuidedTour:
     case kSafariImport:
+    case kJatterWelcomeStep:
+    case kJatterSusiStep:
+    case kJatterLearnStep:
+    case kJatterPlusStep:
       break;
   }
   NOTREACHED() << static_cast<int>(type);

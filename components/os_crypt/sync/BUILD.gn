@@ -23,6 +23,7 @@ component("sync") {
     "//components/os_crypt/sync:unit_tests",
     "//components/signin/core/browser",
     "//headless:headless_browser",
+    "//ios/chrome/browser/jatter/*",
     "//ios/chrome/browser/web/model:web_internal",
     "//services/network:network_service",
     "//services/test/echo:lib",

@@ -27,6 +27,7 @@ typedef NS_ENUM(NSInteger, SettingsItemType) {
   SettingsItemTypeSigninPromo,
   SettingsItemTypeAccount,
   SettingsItemTypeGoogleServices,
+  SettingsItemTypeJatterAi,
   SettingsItemTypeHeader,
   SettingsItemTypeSearchEngine,
   SettingsItemTypeManagedDefaultSearchEngine,

@@ -1040,7 +1040,11 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
   // Deprecated 12/2025.
   registry->RegisterStringPref(kAutofillStatesDataDir, std::string());
   registry->RegisterBooleanPref(prefs::kIosMiniMapShowNativeMap, true);
+
   registry->RegisterDictionaryPref("jatter.authentication_token");
+  // Jatter AI Settings (Personalization pref is registered by RagIngestionServiceFactory)
+  registry->RegisterBooleanPref(prefs::kJatterShowPlusUpgradeOnStartup, false);
+  registry->RegisterBooleanPref(prefs::kJatterIsPlusSubscriber, false);
 }
 
 // This method should be periodically pruned of year+ old migrations.

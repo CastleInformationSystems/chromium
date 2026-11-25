@@ -21,8 +21,6 @@
 #import "components/prefs/pref_service.h"
 #import "ios/chrome/browser/default_browser/model/features.h"
 #import "ios/chrome/browser/default_browser/promo/public/features.h"
-#import "ios/chrome/browser/jatter/analytics/jatter_analytics_service.h"
-#import "ios/chrome/browser/jatter/analytics/jatter_analytics_service_factory.h"
 #import "ios/chrome/browser/picture_in_picture/public/picture_in_picture_configuration.h"
 #import "ios/chrome/browser/picture_in_picture/public/picture_in_picture_constants.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
@@ -352,20 +350,17 @@ void SetObjectIntoStorageForKey(NSString* key, NSObject* data) {
 }
 
 void LogOpenHTTPURLFromExternalURL() {
+  // 1. Check the state FIRST
+  bool was_likely_default = IsChromeLikelyDefaultBrowserXDays(7);
+  
+  // 2. Then write the key
   SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, [NSDate date]);
 
-  // If the browser was NOT likely the default browser 7 days ago, but we just
-  // successfully received an external HTTP link intent, we consider this a conversion.
-  if (!IsChromeLikelyDefaultBrowserXDays(7)) {
-    std::vector<ProfileIOS*> loaded_profiles =
-        GetApplicationContext()->GetProfileManager()->GetLoadedProfiles();
-        
-    if (!loaded_profiles.empty()) {
-      ProfileIOS* profile = loaded_profiles.front();
-      if (JatterAnalyticsService* service = JatterAnalyticsServiceFactory::GetForProfile(profile)) {
-        service->RecordDefaultBrowserSet();
-      }
-    }
+  // 3. Fire the event via NSNotification to avoid GN dependency cycles
+  if (!was_likely_default) {
+    [[NSNotificationCenter defaultCenter] 
+        postNotificationName:@"JatterDefaultBrowserSetNotification" 
+                      object:nil];
   }
 }
 
