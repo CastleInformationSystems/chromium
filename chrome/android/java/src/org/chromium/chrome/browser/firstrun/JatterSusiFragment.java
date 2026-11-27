@@ -36,9 +36,6 @@ import org.chromium.url.GURL;
  * to load the web-based authentication flow.
  */
 public class JatterSusiFragment extends Fragment implements FirstRunFragment {
-
-    private static final String JATTER_APP_HOST = "beacon-staging-df5f2.firebaseapp.com";
-    
     private LinearLayout mPromptLayout;
     private FrameLayout mWebContainer;
     
@@ -76,6 +73,12 @@ public class JatterSusiFragment extends Fragment implements FirstRunFragment {
     private void startWebAuthFlow() {
         Profile profile = ProfileManager.getLastUsedRegularProfile();
 
+        String appUrl = JatterFreJniJni.get().getAppUrl();
+        String baseUrl = appUrl.endsWith("/")
+                ? appUrl.substring(0, appUrl.length() - 1)
+                : appUrl;
+        String appHost = new GURL(baseUrl).getHost();
+
         mWebContents = WebContentsFactory.createWebContents(
                 profile, /* initiallyHidden= */ false, /* initializeRenderer= */ true);
         mContentView = ContentView.createContentView(getContext(), mWebContents);
@@ -84,19 +87,19 @@ public class JatterSusiFragment extends Fragment implements FirstRunFragment {
         WindowAndroid window = activity != null ? activity.getWindowAndroid() : null;
 
         mWebContents.setDelegates(
-                "", 
+                "",
                 ViewAndroidDelegate.createBasicDelegate(mContentView),
-                mContentView, 
+                mContentView,
                 window,
                 WebContents.createDefaultInternalsHolder()
         );
 
         mThinWebView = ThinWebViewFactory.create(
-                getContext(), 
-                new ThinWebViewConstraints(), 
+                getContext(),
+                new ThinWebViewConstraints(),
                 window != null ? window.getIntentRequestTracker() : null
         );
-        
+
         mThinWebView.attachWebContents(mWebContents, mContentView, new WebContentsDelegateAndroid() {});
 
         mWebContainer.addView(mThinWebView.getView(), new FrameLayout.LayoutParams(
@@ -109,9 +112,19 @@ public class JatterSusiFragment extends Fragment implements FirstRunFragment {
                 GURL url = navigation.getUrl();
                 if (url == null) return;
 
-                if (JATTER_APP_HOST.equals(url.getHost())) {
+                if (!appHost.isEmpty() && appHost.equals(url.getHost())) {
                     String path = url.getPath();
-                    if ("/sign_in/complete".equals(path) || "/sign_in/cancel".equals(path)) {
+                    if ("/sign_in/complete".equals(path)) {
+                        boolean isSubscriber =
+                                android.net.Uri.parse(url.getSpec())
+                                        .getBooleanQueryParameter("subscriber", false);
+                        mWebContents.stop();
+                        new Handler(Looper.getMainLooper()).post(() -> {
+                            Profile currentProfile = ProfileManager.getLastUsedRegularProfile();
+                            JatterFreJni.setIsPlusSubscriber(currentProfile, isSubscriber);
+                            getPageDelegate().advanceToNextPage();
+                        });
+                    } else if ("/sign_in/cancel".equals(path)) {
                         mWebContents.stop();
                         new Handler(Looper.getMainLooper()).post(() -> {
                             getPageDelegate().advanceToNextPage();
@@ -122,7 +135,7 @@ public class JatterSusiFragment extends Fragment implements FirstRunFragment {
         };
 
         mWebContents.getNavigationController().loadUrl(
-                new LoadUrlParams("https://" + JATTER_APP_HOST + "/sign_in?fre=true&client=android")
+                new LoadUrlParams(baseUrl + "/sign_in?fre=true&client=android")
         );
     }
 

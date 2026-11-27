@@ -28,18 +28,26 @@ public class JatterLearnFragment extends Fragment implements FirstRunFragment {
         view.findViewById(R.id.learn_allow_button).setOnClickListener(v -> {
             Profile profile = ProfileManager.getLastUsedRegularProfile();
             JatterFreJni.setAlwaysAllowPersonalization(profile, true);
-            getPageDelegate().advanceToNextPage();
+            advanceAfterLearn(profile);
         });
 
         view.findViewById(R.id.learn_skip_button).setOnClickListener(v -> {
             Profile profile = ProfileManager.getLastUsedRegularProfile();
             JatterFreJni.setAlwaysAllowPersonalization(profile, false);
-            getPageDelegate().advanceToNextPage();
+            advanceAfterLearn(profile);
         });
     }
 
     @Override
     public void setInitialA11yFocus() {
         // No-op for now, satisfies the FirstRunFragment interface
+    }
+
+    private void advanceAfterLearn(Profile profile) {
+        if (JatterFreJni.isPlusSubscriber(profile)) {
+            JatterFreJni.setShowPlusUpgradeOnStartup(profile, false);
+            getPageDelegate().acceptTermsOfService(true);
+        }
+        getPageDelegate().advanceToNextPage();
     }
 }

@@ -20,12 +20,22 @@ public class JatterFreJni {
         return JatterFreJniJni.get().getAndClearShowPlusUpgradeOnStartup(profile);
     }
 
+    public static void setIsPlusSubscriber(Profile profile, boolean isSubscriber) {
+        JatterFreJniJni.get().setIsPlusSubscriber(profile, isSubscriber);
+    }
+
+    public static boolean isPlusSubscriber(Profile profile) {
+        return JatterFreJniJni.get().isPlusSubscriber(profile);
+    }
+
     @NativeMethods
     public interface Natives {
         boolean getAlwaysAllowPersonalization(Profile profile);
         void setAlwaysAllowPersonalization(Profile profile, boolean allow);
         void setShowPlusUpgradeOnStartup(Profile profile, boolean show);
         boolean getAndClearShowPlusUpgradeOnStartup(Profile profile);
+        void setIsPlusSubscriber(Profile profile, boolean isSubscriber);
+        boolean isPlusSubscriber(Profile profile);
         String getAppUrl();
     }
 }

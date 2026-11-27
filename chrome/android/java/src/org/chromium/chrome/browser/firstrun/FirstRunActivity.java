@@ -283,7 +283,9 @@ public class FirstRunActivity extends FirstRunActivityBase implements FirstRunPa
         mFreProgressStates.add(MobileFreProgress.WELCOME_SHOWN);
 
         // Step 4: Jatter Plus Upgrade (Requires Native PrefService)
-        mPages.add(new FirstRunPage<>(JatterPlusFragment.class, alwaysShow));
+        BooleanSupplier showPlusPage =
+                () -> !JatterFreJni.isPlusSubscriber(originalProfile);
+        mPages.add(new FirstRunPage<>(JatterPlusFragment.class, showPlusPage));
         mFreProgressStates.add(MobileFreProgress.WELCOME_SHOWN);
 
         if (mPagerAdapter != null) {

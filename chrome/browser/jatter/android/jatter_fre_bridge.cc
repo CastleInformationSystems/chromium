@@ -56,4 +56,25 @@ jboolean JNI_JatterFreJni_GetAlwaysAllowPersonalization(
   return false; // Default safe fallback
 }
 
+void JNI_JatterFreJni_SetIsPlusSubscriber(
+    JNIEnv* env,
+    const base::android::JavaRef<jobject>& j_profile,
+    jboolean is_subscriber) {
+  Profile* profile = Profile::FromJavaObject(j_profile);
+  if (profile && profile->GetPrefs()) {
+    profile->GetPrefs()->SetBoolean(prefs::kJatterIsPlusSubscriber,
+                                    is_subscriber);
+  }
+}
+
+jboolean JNI_JatterFreJni_IsPlusSubscriber(
+    JNIEnv* env,
+    const base::android::JavaRef<jobject>& j_profile) {
+  Profile* profile = Profile::FromJavaObject(j_profile);
+  if (profile && profile->GetPrefs()) {
+    return profile->GetPrefs()->GetBoolean(prefs::kJatterIsPlusSubscriber);
+  }
+  return false;
+}
+
 DEFINE_JNI(JatterFreJni)

@@ -164,42 +164,42 @@ public class HomepageManager
      *     tab page if the homepage button is force enabled via flag.
      */
     public GURL getDefaultHomepageGurl(boolean isIncognito) {
-        if (PartnerBrowserCustomizations.getInstance().isHomepageProviderAvailableAndEnabled()) {
-            return assumeNonNull(PartnerBrowserCustomizations.getInstance().getHomePageUrl());
-        }
+        // if (PartnerBrowserCustomizations.getInstance().isHomepageProviderAvailableAndEnabled()) {
+        //     return assumeNonNull(PartnerBrowserCustomizations.getInstance().getHomePageUrl());
+        // }
 
-        String homepagePartnerDefaultGurlSerialized =
-                ChromeSharedPreferences.getInstance()
-                        .readString(
-                                ChromePreferenceKeys.HOMEPAGE_PARTNER_CUSTOMIZED_DEFAULT_GURL, "");
-        if (!homepagePartnerDefaultGurlSerialized.equals("")) {
-            GURL homepagePartnerDefaultGurl =
-                    GURL.deserialize(homepagePartnerDefaultGurlSerialized);
-            if (!homepagePartnerDefaultGurl.isEmpty()) {
-                return homepagePartnerDefaultGurl;
-            }
-        }
+        // String homepagePartnerDefaultGurlSerialized =
+        //         ChromeSharedPreferences.getInstance()
+        //                 .readString(
+        //                         ChromePreferenceKeys.HOMEPAGE_PARTNER_CUSTOMIZED_DEFAULT_GURL, "");
+        // if (!homepagePartnerDefaultGurlSerialized.equals("")) {
+        //     GURL homepagePartnerDefaultGurl =
+        //             GURL.deserialize(homepagePartnerDefaultGurlSerialized);
+        //     if (!homepagePartnerDefaultGurl.isEmpty()) {
+        //         return homepagePartnerDefaultGurl;
+        //     }
+        // }
 
-        String homepagePartnerDefaultUri =
-                ChromeSharedPreferences.getInstance()
-                        .readString(
-                                ChromePreferenceKeys
-                                        .DEPRECATED_HOMEPAGE_PARTNER_CUSTOMIZED_DEFAULT_URI,
-                                "");
-        if (!homepagePartnerDefaultUri.equals("")) {
-            GURL homepagePartnerDefaultGurl = new GURL(homepagePartnerDefaultUri);
-            if (homepagePartnerDefaultGurl.isValid()) {
-                ChromeSharedPreferences.getInstance()
-                        .writeString(
-                                ChromePreferenceKeys.HOMEPAGE_PARTNER_CUSTOMIZED_DEFAULT_GURL,
-                                homepagePartnerDefaultGurl.serialize());
-                ChromeSharedPreferences.getInstance()
-                        .removeKey(
-                                ChromePreferenceKeys
-                                        .DEPRECATED_HOMEPAGE_PARTNER_CUSTOMIZED_DEFAULT_URI);
-                return homepagePartnerDefaultGurl;
-            }
-        }
+        // String homepagePartnerDefaultUri =
+        //         ChromeSharedPreferences.getInstance()
+        //                 .readString(
+        //                         ChromePreferenceKeys
+        //                                 .DEPRECATED_HOMEPAGE_PARTNER_CUSTOMIZED_DEFAULT_URI,
+        //                         "");
+        // if (!homepagePartnerDefaultUri.equals("")) {
+        //     GURL homepagePartnerDefaultGurl = new GURL(homepagePartnerDefaultUri);
+        //     if (homepagePartnerDefaultGurl.isValid()) {
+        //         ChromeSharedPreferences.getInstance()
+        //                 .writeString(
+        //                         ChromePreferenceKeys.HOMEPAGE_PARTNER_CUSTOMIZED_DEFAULT_GURL,
+        //                         homepagePartnerDefaultGurl.serialize());
+        //         ChromeSharedPreferences.getInstance()
+        //                 .removeKey(
+        //                         ChromePreferenceKeys
+        //                                 .DEPRECATED_HOMEPAGE_PARTNER_CUSTOMIZED_DEFAULT_URI);
+        //         return homepagePartnerDefaultGurl;
+        //     }
+        // }
 
         return getNtpUrl(isIncognito);
     }
@@ -399,15 +399,16 @@ public class HomepageManager
             return HomepageLocationType.USER_CUSTOMIZED_NTP;
         }
         if (getPrefHomepageUseDefaultUri()) {
-            if (!PartnerBrowserCustomizations.getInstance()
-                    .isHomepageProviderAvailableAndEnabled()) {
-                return HomepageLocationType.DEFAULT_NTP;
-            }
+            // if (!PartnerBrowserCustomizations.getInstance()
+            //         .isHomepageProviderAvailableAndEnabled()) {
+            //     return HomepageLocationType.DEFAULT_NTP;
+            // }
 
-            GURL partnerHomePageUrl = PartnerBrowserCustomizations.getInstance().getHomePageUrl();
-            return partnerHomePageUrl != null && UrlUtilities.isNtpUrl(partnerHomePageUrl)
-                    ? HomepageLocationType.PARTNER_PROVIDED_NTP
-                    : HomepageLocationType.PARTNER_PROVIDED_OTHER;
+            // GURL partnerHomePageUrl = PartnerBrowserCustomizations.getInstance().getHomePageUrl();
+            // return partnerHomePageUrl != null && UrlUtilities.isNtpUrl(partnerHomePageUrl)
+            //         ? HomepageLocationType.PARTNER_PROVIDED_NTP
+            //         : HomepageLocationType.PARTNER_PROVIDED_OTHER;
+            return HomepageLocationType.DEFAULT_NTP;
         }
         // If user type NTP URI as their customized homepage, we'll record user is using NTP.
         return UrlUtilities.isNtpUrl(getPrefHomepageCustomGurl())
