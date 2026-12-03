@@ -18,10 +18,9 @@ class JatterAuthorizationImpl : public content::DocumentService<jatter::mojom::J
   void SendPrivateKeySignature(const std::string& signature) override;
 
  private:
-  void SendCustomTokenRequest(const std::string& custom_token,
-                              const std::string& api_key);
-  void OnResponse(std::unique_ptr<std::string> response_body);
-
+  // Whether the caller is the Jatter web app of this build (jatter::kAppUrl's
+  // origin) in a main frame. Only it may sign the browser in or give it a key.
+  bool IsFromJatterApp();
 };
 
 #endif  // JATTER_AUTHORIZATION_IMPL_H_

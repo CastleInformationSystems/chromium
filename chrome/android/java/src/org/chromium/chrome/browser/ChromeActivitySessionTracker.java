@@ -227,6 +227,10 @@ public class ChromeActivitySessionTracker {
             DeviceAccessibilitySettingsHandler.getInstance(profile).updateFontWeightAdjustment();
             updateAcceptLanguages(profile);
             SafetyHubFetchServiceFactory.getForProfile(profile).onForegroundSessionStart();
+
+            // Jatter: Start the analytics session this foreground session ends with
+            // (onForegroundSessionEnd), so its events carry session_id and engagement time.
+            JatterAnalyticsServiceBridge.recordSessionStarted(profile);
         }
         return true; // Return a non-null value to ensure ProfileKeyedMap tracks this was completed.
     }

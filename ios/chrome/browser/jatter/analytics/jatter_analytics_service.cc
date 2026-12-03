@@ -4,6 +4,8 @@
 
 #include "ios/chrome/browser/jatter/analytics/jatter_analytics_service.h"
 
+#include <algorithm>
+
 #include "base/i18n/rtl.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
@@ -34,6 +36,10 @@ const char kJatterAnalyticsFirstRunLogged[] = "jatter.analytics.first_run_logged
 
 constexpr base::TimeDelta kFlushInterval = base::Seconds(60);
 constexpr size_t kMaxQueueSize = 50;
+// The most events one request carries. logAnalyticEvents refuses a larger
+// batch as invalid (MAX_EVENTS_PER_REQUEST in the backend's
+// browserAnalytics.ts), and an invalid batch is dropped, not sent again.
+constexpr size_t kMaxEventsPerRequest = 100;
 
 const net::NetworkTrafficAnnotationTag kAnalyticsTrafficAnnotation =
     net::DefineNetworkTrafficAnnotation("jatter_analytics_service_ios", R"(
@@ -214,10 +220,19 @@ void JatterAnalyticsService::FlushEvents() {
     return; 
   }
 
-  // Lock the queue
-  in_flight_events_ = std::move(event_queue_);
-  event_queue_ = base::ListValue();
-  queued_event_count_ = 0;
+  // Lock the oldest events, at most one request's worth. The rest (a backlog
+  // of up to 500 kept while the backend couldn't be reached) wait their turn.
+  const size_t batch_size = std::min(event_queue_.size(), kMaxEventsPerRequest);
+  base::ListValue remaining;
+  for (size_t i = 0; i < event_queue_.size(); ++i) {
+    if (i < batch_size) {
+      in_flight_events_.Append(std::move(event_queue_[i]));
+    } else {
+      remaining.Append(std::move(event_queue_[i]));
+    }
+  }
+  event_queue_ = std::move(remaining);
+  queued_event_count_ = event_queue_.size();
 
   base::DictValue payload;
   payload.Set("client_id", client_id_);
@@ -265,7 +280,11 @@ void JatterAnalyticsService::FlushEvents() {
         return loader;
       },
       base::BindOnce(&JatterAnalyticsService::OnFlushCompleted,
-                     weak_factory_.GetWeakPtr()));
+                     weak_factory_.GetWeakPtr()),
+      // A browser the web app hasn't signed in yet ("Stay signed out", or
+      // before the first new tab page) sends its events without a user, as
+      // desktop and Android do; the backend accepts them.
+      /*allow_anonymous=*/true);
 }
 
 void JatterAnalyticsService::OnFlushCompleted(std::optional<std::string> response_body) {
@@ -293,6 +312,10 @@ void JatterAnalyticsService::OnFlushCompleted(std::optional<std::string> respons
   if (success || drop_batch) {
     // Clear out the successfully uploaded (or permanently rejected) batch
     in_flight_events_ = base::ListValue();
+    // A backlog goes out a request at a time, without waiting for the timer.
+    if (queued_event_count_ >= kMaxQueueSize) {
+      FlushEvents();
+    }
   } else {
     // C6: Retryable failure (500 or timeout). Push back to the front of the queue.
     base::ListValue restored_queue;

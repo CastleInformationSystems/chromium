@@ -34,16 +34,9 @@ class JatterAuthorizationHandler
 
   JatterAuthorizationHandler(web::WebState* web_state, ProfileIOS* profile);
 
-  void SendCustomTokenRequest(const std::string& custom_token,
-                              const std::string& api_key);
-                              
-  void OnDownloadComplete(std::unique_ptr<network::SimpleURLLoader> loader,
-                          std::optional<std::string> response_body);
-
   // M147 requires raw_ptr for all class-level pointers
   raw_ptr<web::WebState> web_state_ = nullptr;
   raw_ptr<ProfileIOS> profile_ = nullptr;
-  base::WeakPtrFactory<JatterAuthorizationHandler> weak_ptr_factory_{this};
   
   // Manually implementing the UserData key to bypass macro expansion errors
   static const int kUserDataKey;

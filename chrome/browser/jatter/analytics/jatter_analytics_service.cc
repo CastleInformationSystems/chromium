@@ -4,6 +4,8 @@
 
 #include "chrome/browser/jatter/analytics/jatter_analytics_service.h"
 
+#include <algorithm>
+
 #include "base/i18n/rtl.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
@@ -36,7 +38,14 @@ const char kFirstRunLoggedPref[] = "jatter.analytics.first_run_logged";
 const char kSessionNumberPref[] = "jatter.analytics.session_number";
 
 const char kPendingEventsPref[] = "jatter.analytics.pending_events";
+// The most events kept, in memory and on disk; the oldest go first.
 const size_t kMaxQueueSize = 500;
+// Queued events that start a flush before the timer does.
+const size_t kFlushThreshold = 50;
+// The most events one request carries. logAnalyticEvents refuses a larger
+// batch as invalid (MAX_EVENTS_PER_REQUEST in the backend's
+// browserAnalytics.ts), and an invalid batch is dropped, not sent again.
+const size_t kMaxEventsPerRequest = 100;
 
 constexpr base::TimeDelta kFlushInterval = base::Seconds(60);
 
@@ -232,24 +241,48 @@ void JatterAnalyticsService::QueueEvent(const std::string& event_name,
   event_node.Set("timestamp_micros", timestamp_micros);
 
   event_queue_.Append(std::move(event_node));
-  queued_event_count_++;
+  // Keep the newest kMaxQueueSize while the backend can't be reached.
+  if (event_queue_.size() > kMaxQueueSize) {
+    event_queue_.erase(event_queue_.begin());
+  }
+  queued_event_count_ = event_queue_.size();
 #ifndef JATTER_PRODUCTION_MODE
   LOG(INFO) << "[JatterAnalytics] Queued event: '" << event_name 
             << "' | Queue size is now: " << queued_event_count_ 
             << "/" << kMaxQueueSize;
 #endif
-  if (queued_event_count_ >= kMaxQueueSize) {
-#ifndef JATTER_PRODUCTION_MODE
-    LOG(INFO) << "[JatterAnalytics] Max queue size reached. Flushing events to backend.";
-#endif
+  // Not while the service is being built (its timer starts last): its first
+  // tick sends a backlog saved by the previous run.
+  if (queued_event_count_ >= kFlushThreshold && flush_timer_.IsRunning()) {
     FlushEvents();
   }
 }
 
 void JatterAnalyticsService::FlushEvents() {
-  if (queued_event_count_ == 0 || !profile_) {
+  // One request at a time. A second would replace the first's in-flight
+  // events, so whichever answered first would drop or re-queue the other's.
+  if (event_queue_.empty() || !profile_ || !in_flight_events_.empty()) {
     return;
   }
+  // Fix C9: Safely check for the client before taking any events.
+  auto* firebase_client = JatterFirebaseClientFactory::GetForProfile(profile_);
+  if (!firebase_client) {
+    return;
+  }
+
+  // Fix C7: Move the oldest events, at most one request's worth, to in-flight
+  // instead of wiping them. The rest wait for the next flush.
+  const size_t batch_size = std::min(event_queue_.size(), kMaxEventsPerRequest);
+  base::ListValue remaining;
+  for (size_t i = 0; i < event_queue_.size(); ++i) {
+    if (i < batch_size) {
+      in_flight_events_.Append(std::move(event_queue_[i]));
+    } else {
+      remaining.Append(std::move(event_queue_[i]));
+    }
+  }
+  event_queue_ = std::move(remaining);
+  queued_event_count_ = event_queue_.size();
 
   base::DictValue payload;
   payload.Set("client_id", client_id_);
@@ -268,24 +301,12 @@ void JatterAnalyticsService::FlushEvents() {
 #endif
 
   payload.Set("device", std::move(device_block));
-  payload.Set("events", event_queue_.Clone());
+  payload.Set("events", in_flight_events_.Clone());
 
   std::string json_string;
   base::JSONWriter::Write(payload, &json_string);
 
-  // Reset the queue safely
-  // Fix C7: Move events to in-flight instead of wiping them
-  in_flight_events_ = std::move(event_queue_);
-  event_queue_ = base::ListValue();
-  queued_event_count_ = 0;
-
-  // Fix C9: Safely check for the client before invoking
-  auto* firebase_client = JatterFirebaseClientFactory::GetForProfile(profile_);
-  if (!firebase_client) {
-    return;
-  }
-
-  JatterFirebaseClientFactory::GetForProfile(profile_)->Invoke(
+  firebase_client->Invoke(
       profile_,
       [json_string, profile = profile_]() {
         const std::string endpoint_url = std::string(jatter::kBaseApiUrl) + "/logAnalyticEvents";
@@ -312,26 +333,17 @@ void JatterAnalyticsService::FlushEvents() {
 }
 
 void JatterAnalyticsService::OnFlushCompleted(std::optional<std::string> response_body) {
-  bool should_requeue = false;
-
-  if (!response_body) {
-    // Hard network failure (timeout, no connection, firewall)
-    should_requeue = true;
-  } else {
-    // Parse backend JSON response
+  // logAnalyticEvents' contract: "ok" is done and "invalid" is dropped (it
+  // can never be logged). Anything else ("error", "unauthorized" once a
+  // refresh failed, no answer or one that isn't JSON) is kept and sent later.
+  bool should_requeue = true;
+  if (response_body) {
     auto parsed_json = base::JSONReader::Read(*response_body, base::JSON_PARSE_RFC);
     if (parsed_json && parsed_json->is_dict()) {
-      // Find the status key
       const std::string* status = parsed_json->GetDict().FindString("status");
-      
-      // If backend explicitly says "error" (e.g. Firebase 500 internal error), requeue.
-      // If "ok" or "invalid", we DO NOT requeue. They are either successful or malformed.
-      if (status && *status == "error") {
-        should_requeue = true;
+      if (status && (*status == "ok" || *status == "invalid")) {
+        should_requeue = false;
       }
-    } else {
-      // Malformed response from backend, assume failure
-      should_requeue = true;
     }
   }
 
@@ -351,4 +363,11 @@ void JatterAnalyticsService::OnFlushCompleted(std::optional<std::string> respons
 
   // Wipe the in-flight queue regardless of outcome
   in_flight_events_ = base::ListValue();
+
+  // A backlog (events saved from a run that couldn't send them, or queued
+  // while the backend couldn't be reached) goes out a request at a time,
+  // without waiting for the timer.
+  if (!should_requeue && queued_event_count_ >= kFlushThreshold) {
+    FlushEvents();
+  }
 }

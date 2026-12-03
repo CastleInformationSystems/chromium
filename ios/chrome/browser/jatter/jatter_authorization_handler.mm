@@ -10,12 +10,10 @@
 #import "ios/chrome/browser/jatter/jatter_firebase_client_factory.h"
 #include "ios/chrome/browser/jatter/jatter_environment.h"
 #include "ios/chrome/browser/jatter/jatter_token_storage.h"
-#include "ios/chrome/browser/jatter/rag_ingestion_service.h"
-#include "ios/chrome/browser/jatter/rag_ingestion_service_factory.h"
 #include "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #include "ios/web/public/web_state.h"
-#include "services/network/public/cpp/resource_request.h"
-#include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "url/gurl.h"
+#include "url/origin.h"
 
 // Manually initialize the WebStateUserData key
 const int JatterAuthorizationHandler::kUserDataKey = 0;
@@ -49,6 +47,23 @@ void JatterAuthorizationHandler::OnJsMessageReceived(
   LOG(INFO) << "[JatterAuth] JS Message intercepted from URL: " << page_url.spec();
   NSLog(@"[JatterAuth] JS MESSAGE RECEIVED!");
 #endif
+  // The bridge is injected into every frame of every page, so only the Jatter
+  // web app of this build (jatter::kAppUrl's origin), in a main frame, may
+  // sign the browser in or give it a key. Each origin keeps its own Firebase
+  // user, so a page of any other origin (another environment's app, or a site
+  // that mints a custom token for a user of its own) would move the browser to
+  // a user the new tab page isn't, and its history and analytics with it.
+  if (!is_main_frame ||
+      !url::Origin::Create(page_url).IsSameOriginWith(
+          url::Origin::Create(GURL(jatter::kAppUrl)))) {
+#ifndef JATTER_PRODUCTION_MODE
+    LOG(WARNING) << "[JatterAuth] Ignoring a message from " << page_url.spec()
+                 << (is_main_frame ? "" : " (a subframe)") << ", which isn't "
+                 << jatter::kAppUrl;
+#endif
+    return;
+  }
+
   if (!message.is_dict()) {
 #ifndef JATTER_PRODUCTION_MODE
     LOG(WARNING) << "[JatterAuth] Aborting: JS message is not a dictionary.";
@@ -75,7 +90,13 @@ void JatterAuthorizationHandler::OnJsMessageReceived(
       NSLog(@"[JatterAuth] Token received (length: %zu)", token->length());
       LOG(INFO) << "[JatterAuth] SUCCESS: Extracted token from JS payload.";
 #endif
-      SendCustomTokenRequest(*token, jatter::kFirebaseApiKey);
+      // The profile's client exchanges the token, so the exchange completes
+      // even once this web state is gone (the first run's closes as it ends).
+      // Incognito profiles have none, so their pages can't change the user.
+      if (JatterFirebaseClient* client =
+              JatterFirebaseClientFactory::GetForProfile(profile_)) {
+        client->SignInWithCustomToken(profile_, *token);
+      }
     } 
 #ifndef JATTER_PRODUCTION_MODE
     else {
@@ -121,93 +142,6 @@ void JatterAuthorizationHandler::OnJsMessageReceived(
 #ifndef JATTER_PRODUCTION_MODE 
   else {
     LOG(WARNING) << "[JatterAuth] Unknown command received: " << *command;
-  }
-#endif
-}
-
-void JatterAuthorizationHandler::SendCustomTokenRequest(
-    const std::string& custom_token,
-    const std::string& api_key) {
-#ifndef JATTER_PRODUCTION_MODE  
-  LOG(INFO) << "[JatterAuth] Preparing outbound Firebase request...";
-#endif
-  GURL url("https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=" + api_key);
-
-  auto resource_request = std::make_unique<network::ResourceRequest>();
-  resource_request->url = url;
-  resource_request->method = "POST";
-  resource_request->headers.SetHeader("Content-Type", "application/json");
-
-  base::DictValue body;
-  body.Set("token", custom_token);
-  body.Set("returnSecureToken", true);
-
-  std::string json_body;
-  base::JSONWriter::Write(body, &json_body);
-
-  auto loader = network::SimpleURLLoader::Create(std::move(resource_request),
-                                                 NO_TRAFFIC_ANNOTATION_YET);
-  loader->AttachStringForUpload(json_body, "application/json");
-
-  auto url_loader_factory = profile_->GetSharedURLLoaderFactory();
-
-  auto* loader_ptr = loader.get();
-#ifndef JATTER_PRODUCTION_MODE  
-  LOG(INFO) << "[JatterAuth] Dispatching network request to Firebase Identity Toolkit.";
-#endif
-  loader_ptr->DownloadToString(
-      url_loader_factory.get(),
-      base::BindOnce(&JatterAuthorizationHandler::OnDownloadComplete,
-                     weak_ptr_factory_.GetWeakPtr(), std::move(loader)),
-      1024 * 1024);
-}
-
-void JatterAuthorizationHandler::OnDownloadComplete(
-    std::unique_ptr<network::SimpleURLLoader> loader,
-    std::optional<std::string> response_body) {
-  
-  if (!response_body) {
-#ifndef JATTER_PRODUCTION_MODE
-    NSLog(@"[JatterAuth] NETWORK ERROR: Firebase request failed. Net error code: %d", 
-          loader->NetError());
-#endif
-    return;
-  }
-#ifndef JATTER_PRODUCTION_MODE
-  NSLog(@"[JatterAuth] SUCCESS: Firebase response received: %s", response_body->c_str());
-#endif
-  std::optional<base::Value> value = 
-      base::JSONReader::Read(*response_body, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
-
-  if (value && value->is_dict()) {
-    const std::string* id_token = value->GetDict().FindString("idToken");
-    const std::string* refresh_token = value->GetDict().FindString("refreshToken");
-    
-    if (id_token && refresh_token) {
-#ifndef JATTER_PRODUCTION_MODE
-      NSLog(@"[JatterAuth] Parsed tokens successfully! Saving to JatterTokenStorage.");
-      NSLog(@"[JatterAuth] Extracted idToken: %s", id_token->c_str());
-#endif      
-      JatterTokenStorage* storage = JatterTokenStorage::GetOrCreate(profile_);
-      storage->SetTokens(*id_token, *refresh_token);
-
-      if (JatterFirebaseClient* client = JatterFirebaseClientFactory::GetForProfile(profile_)) {
-        client->SetAuthReady();
-      }
-#ifndef JATTER_PRODUCTION_MODE      
-      NSLog(@"[JatterAuth] Tokens successfully pushed to storage!");
-      NSLog(@"[JatterAuth] SetAuthReady triggered. Pending duration tasks will now flush.");
-#endif      
-    }
-#ifndef JATTER_PRODUCTION_MODE    
-    else {
-      NSLog(@"[JatterAuth] FAILED: Firebase JSON response missing 'idToken' or 'refreshToken'.");
-    }
-#endif
-  }
-#ifndef JATTER_PRODUCTION_MODE 
-  else {
-    NSLog(@"[JatterAuth] FAILED: Could not parse Firebase response as JSON dictionary.");
   }
 #endif
 }

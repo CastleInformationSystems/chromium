@@ -46,6 +46,22 @@ static const net::NetworkTrafficAnnotationTag kFirebaseFunctionAnnotation =
       }
     )");
 
+static const net::NetworkTrafficAnnotationTag kFirebaseCustomTokenAnnotation =
+    net::DefineNetworkTrafficAnnotation("firebase_custom_token", R"(
+      semantics {
+        sender: "Custom Firebase Auth"
+        description: "Signs the profile in to Jatter's Firebase project as the user the Jatter web app is signed in as, anonymous or not, using a custom token the web app hands the browser."
+        trigger: "The Jatter web app (its first run, or the new tab page) starts or changes its user."
+        data: "The Firebase custom token."
+        destination: GOOGLE_OWNED_SERVICE
+      }
+      policy {
+        cookies_allowed: NO
+        setting: "Not user-configurable"
+        policy_exception_justification: "Required for custom token login."
+      }
+    )");
+
 const char kRagIngestionProfileGuidPref[] = "beacon.rag_ingestion.profile_guid";
 
 // --- Helper Payload Constructor (Matches Desktop Parity) ---
@@ -128,6 +144,73 @@ void JatterFirebaseClient::SetAuthReady() {
     std::move(task).Run();
   }
   pending_network_tasks_.clear();
+}
+
+void JatterFirebaseClient::SignInWithCustomToken(
+    ProfileIOS* profile,
+    const std::string& custom_token) {
+  auto resource_request = std::make_unique<network::ResourceRequest>();
+  resource_request->url =
+      GURL(std::string("https://identitytoolkit.googleapis.com/v1/"
+                       "accounts:signInWithCustomToken?key=") +
+           jatter::kFirebaseApiKey);
+  resource_request->method = "POST";
+  resource_request->credentials_mode = network::mojom::CredentialsMode::kOmit;
+
+  base::DictValue body;
+  body.Set("token", custom_token);
+  body.Set("returnSecureToken", true);
+  std::string json_body;
+  base::JSONWriter::Write(body, &json_body);
+
+  auto url_loader = network::SimpleURLLoader::Create(
+      std::move(resource_request), kFirebaseCustomTokenAnnotation);
+  url_loader->AttachStringForUpload(json_body, "application/json");
+  network::SimpleURLLoader* loader_ptr = url_loader.get();
+  loaders_.insert(std::move(url_loader));
+
+  auto url_loader_factory = profile->GetSharedURLLoaderFactory();
+  loader_ptr->DownloadToString(
+      url_loader_factory.get(),
+      base::BindOnce(&JatterFirebaseClient::OnCustomTokenResponse,
+                     base::Unretained(this), base::Unretained(loader_ptr),
+                     profile->AsWeakPtr(), ++custom_token_sequence_),
+      1024 * 1024);
+}
+
+void JatterFirebaseClient::OnCustomTokenResponse(
+    network::SimpleURLLoader* loader,
+    base::WeakPtr<ProfileIOS> profile,
+    uint64_t sequence,
+    std::optional<std::string> response_body) {
+  const int net_error = loader->NetError();
+  RemoveUrlLoader(loader);
+
+  // A newer token arrived while this one was exchanged: its user is current.
+  if (!profile || sequence != custom_token_sequence_) {
+    return;
+  }
+
+  const std::string* id_token = nullptr;
+  const std::string* refresh_token = nullptr;
+  std::optional<base::Value> value;
+  if (response_body) {
+    value = base::JSONReader::Read(*response_body, base::JSON_PARSE_RFC);
+    if (value && value->is_dict()) {
+      id_token = value->GetDict().FindString("idToken");
+      refresh_token = value->GetDict().FindString("refreshToken");
+    }
+  }
+  if (!id_token || !refresh_token) {
+    LOG(WARNING) << "[JatterAuth] Custom token sign-in failed (net error "
+                 << net_error << ").";
+    return;
+  }
+
+  JatterTokenStorage::GetOrCreate(profile.get())
+      ->SetTokens(*id_token, *refresh_token);
+  // Sends the requests that waited for a user.
+  SetAuthReady();
 }
 
 void JatterFirebaseClient::ExecuteNetworkRequest(ProfileIOS* profile, std::string json_body) {
@@ -414,6 +497,9 @@ void JatterFirebaseClient::RefreshAuthToken(
 
   if (refresh_token.empty()) {
     std::move(callback).Run(std::nullopt);
+    // Never leave the refresh marked as running: every later auth failure
+    // would wait for it forever.
+    FinishRefresh();
     return;
   }
 
@@ -480,6 +566,15 @@ void JatterFirebaseClient::OnResponseReceivedWithRetry(
         needs_refresh = true;
       }
     }
+  }
+
+  // Without a refresh token (a profile the web app hasn't signed in yet,
+  // sending anonymously) there's nothing to refresh: the caller gets the
+  // response as it is, as for any other failure.
+  if (JatterTokenStorage::GetOrCreate(profile.get())
+          ->GetRefreshToken()
+          .empty()) {
+    needs_refresh = false;
   }
 
   if (needs_refresh) {
@@ -572,11 +667,16 @@ void JatterFirebaseClient::OnAuthenticationResponseReceived(
 
   RemoveUrlLoader(loader);
 
+  FinishRefresh();
+}
+
+void JatterFirebaseClient::FinishRefresh() {
   is_refreshing_ = false;
-  for (auto& retry_task : pending_retries_) {
+  std::vector<base::OnceClosure> retries;
+  retries.swap(pending_retries_);
+  for (auto& retry_task : retries) {
     std::move(retry_task).Run();
   }
-  pending_retries_.clear();
 }
 
 void JatterFirebaseClient::RemoveUrlLoader(network::SimpleURLLoader* loader) {

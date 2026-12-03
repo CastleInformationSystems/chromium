@@ -56,6 +56,14 @@ class JatterFirebaseClient : public history::HistoryServiceObserver,
               bool allow_anonymous = false);
   void SetAuthReady(); 
 
+  // Signs this profile in as the user of `custom_token`, which the web app
+  // hands the browser (window.sendAuthToken), and stores that user's tokens.
+  // The exchange belongs to the profile rather than the page that sent the
+  // token, so it completes after that page is gone: the first run's page
+  // closes as soon as it ends. Only the latest exchange's tokens are kept, so
+  // one that answers late can't put back an earlier user.
+  void SignInWithCustomToken(const std::string& custom_token);
+
   // Called by JatterTabHelper with a page's foreground time and its latest
   // title (empty when the page set none). Sends the visit history reported for
   // that navigation; a final flush then forgets it.
@@ -113,6 +121,13 @@ class JatterFirebaseClient : public history::HistoryServiceObserver,
                         CreateUrlLoaderCallback url_loader_creator,
                         ResponseCallback callback);
 
+  // Ends a refresh, ready or not, and sends the requests that waited for it.
+  void FinishRefresh();
+
+  void OnCustomTokenResponse(network::SimpleURLLoader* loader,
+                             uint64_t sequence,
+                             std::optional<std::string> response_body);
+
   void RemoveUrlLoader(network::SimpleURLLoader* loader);
 
   void ExecuteNetworkRequest(Profile* profile, std::string json_body);
@@ -120,6 +135,8 @@ class JatterFirebaseClient : public history::HistoryServiceObserver,
 
   bool is_auth_ready_ = false;
   bool is_refreshing_ = false;
+  // Counts SignInWithCustomToken's exchanges; the latest is the one kept.
+  uint64_t custom_token_sequence_ = 0;
   std::vector<base::OnceClosure> pending_network_tasks_;
   std::map<int64_t, PendingVisit> pending_visits_;
   std::map<int64_t, ParkedFlush> pending_durations_;
