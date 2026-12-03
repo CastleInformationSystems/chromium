@@ -3,6 +3,7 @@
 
 #include <map>
 #include <set>
+#include <string>
 #include <vector>
 
 #include "base/containers/unique_ptr_adapters.h"
@@ -55,9 +56,40 @@ class JatterFirebaseClient : public history::HistoryServiceObserver,
               bool allow_anonymous = false);
   void SetAuthReady(); 
 
-  void UpdateActiveDuration(int nav_entry_id, double duration_micros, bool is_final_flush);
+  // Called by JatterTabHelper with a page's foreground time and its latest
+  // title (empty when the page set none). Sends the visit history reported for
+  // that navigation; a final flush then forgets it.
+  void UpdateActiveDuration(int64_t nav_entry_id,
+                            double duration_micros,
+                            const std::string& title,
+                            bool is_final_flush);
 
  private:
+  // A visit as history reported it, kept until its tab flushes. Its payload is
+  // built at send time, with the page's latest title and the key present then.
+  struct PendingVisit {
+    PendingVisit();
+    PendingVisit(PendingVisit&&);
+    PendingVisit& operator=(PendingVisit&&);
+    ~PendingVisit();
+
+    int64_t visit_id = 0;
+    std::string url;
+    std::string title;
+    int visit_count = 0;
+    int typed_count = 0;
+    double last_visit_time_micros = 0;
+    double visit_time_micros = 0;
+    int64_t from_visit = 0;
+    std::string external_referrer_url;
+  };
+
+  // A flush that arrived before history reported its visit.
+  struct ParkedFlush {
+    double duration_micros = 0;
+    std::string title;
+  };
+
   void OnResponseReceivedWithRetry(
         network::SimpleURLLoader* loader,
         base::WeakPtr<Profile> weak_profile,
@@ -89,8 +121,8 @@ class JatterFirebaseClient : public history::HistoryServiceObserver,
   bool is_auth_ready_ = false;
   bool is_refreshing_ = false;
   std::vector<base::OnceClosure> pending_network_tasks_;
-  std::map<int64_t, base::DictValue> pending_visits_;
-  std::map<int64_t, double> pending_durations_;
+  std::map<int64_t, PendingVisit> pending_visits_;
+  std::map<int64_t, ParkedFlush> pending_durations_;
   std::vector<base::OnceClosure> pending_retries_;
   base::ScopedObservation<history::HistoryService, history::HistoryServiceObserver>
       history_observation_{this};

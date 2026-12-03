@@ -21,6 +21,16 @@ config("jatter_env_config") {
   }
 }
 
+# Pure foreground-time stopwatch (No dependencies on Profile or content)
+source_set("jatter_timing") {
+  sources = [
+    "jatter_active_stopwatch.cc",
+    "jatter_active_stopwatch.h",
+  ]
+
+  deps = [ "//base" ]
+}
+
 # 1. Pure crypto target (No dependencies on Profile, Prefs, or BrowserContext)
 source_set("jatter_encryption") {
   sources = [
@@ -63,6 +73,7 @@ source_set("jatter") {
   public_deps = [
     ":jatter_encryption",
     ":jatter_mojom",
+    ":jatter_timing",
   ]
 
   public_configs = [ ":jatter_env_config" ]
@@ -84,12 +95,15 @@ source_set("jatter") {
 test("jatter_unittests") {
   sources = [
     "encryption/jatter_encryptor_unittest.cc",
+    "jatter_active_stopwatch_unittest.cc",
   ]
 
   deps = [
     ":jatter_encryption",
+    ":jatter_timing",
     "//base",
     "//base/test:run_all_unittests",
+    "//base/test:test_support",
     "//testing/gtest",
   ]
 }

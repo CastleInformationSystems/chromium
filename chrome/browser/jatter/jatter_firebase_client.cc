@@ -64,8 +64,7 @@ base::DictValue BuildVisitDict(int64_t visit_id,
                                  const std::string& external_referrer_url,
                                  double visit_duration_micros,
                                  base::DictValue metadata,
-                                 const std::optional<std::string>& private_key,
-                                 const std::optional<std::string>& signature) {
+                                 const std::optional<std::string>& private_key) {
   
   base::DictValue url_dict;
   url_dict.Set("url", url_string);
@@ -103,10 +102,6 @@ base::DictValue BuildVisitDict(int64_t visit_id,
     std::string unencrypted_visit_json;
     base::JSONWriter::Write(visit_encrypt_payload, &unencrypted_visit_json);
     visit_dict.Set("encrypted", JatterEncryptor::Encrypt(unencrypted_visit_json, decoded_key));
-
-    if (signature) {
-      visit_dict.Set("parkedKeySignature", *signature);
-    }
   }
 
   return visit_dict;
@@ -188,6 +183,12 @@ void JatterFirebaseClient::ExecuteDeleteRequest(Profile* profile, std::string js
       }));
 }
 
+JatterFirebaseClient::PendingVisit::PendingVisit() = default;
+JatterFirebaseClient::PendingVisit::PendingVisit(PendingVisit&&) = default;
+JatterFirebaseClient::PendingVisit& JatterFirebaseClient::PendingVisit::operator=(
+    PendingVisit&&) = default;
+JatterFirebaseClient::PendingVisit::~PendingVisit() = default;
+
 void JatterFirebaseClient::OnURLVisitedWithNavigationId(
     history::HistoryService* history_service,
     const history::VisitedURLInfo& visited_url_info) {
@@ -207,51 +208,50 @@ void JatterFirebaseClient::OnURLVisitedWithNavigationId(
     return;
   }
 
-  // RESTORED: Profile safety check
-  Profile* profile = profile_;
-  if (!profile) return;
-
-  JatterTokenStorage* storage = JatterTokenStorage::GetOrCreate(profile);
-  std::optional<std::string> private_key = storage->GetPrivateKey();
-  std::optional<std::string> signature = storage->GetPrivateKeySignature();
-  
-  // Verify the key can actually be decoded before attempting encryption
-  std::string decoded_key;
-  bool can_encrypt = private_key && base::Base64Decode(*private_key, &decoded_key);
-
-  double visit_time_micros = static_cast<double>((visit_row.visit_time - base::Time::UnixEpoch()).InMicroseconds());
-  double last_visit_time_micros = static_cast<double>((url_row.last_visit() - base::Time::UnixEpoch()).InMicroseconds());
-
-  // Build the dictionary with 0.0 duration (to be overwritten by the TabHelper)
-  base::DictValue visit_dict = BuildVisitDict(
-      visit_row.visit_id, url_row.url().spec(), base::UTF16ToUTF8(url_row.title()), 
-      url_row.visit_count(), url_row.typed_count(), last_visit_time_micros, 
-      visit_time_micros, visit_row.referring_visit, visit_row.external_referrer_url.spec(),    
-      0.0, base::DictValue(), can_encrypt ? private_key : std::nullopt,
-      can_encrypt ? signature : std::nullopt
-  );
-
-  // Park the JSON payload. DO NOT execute a network request yet.
-  pending_visits_[nav_entry_id] = visit_dict.Clone();
+  // Park the raw visit. DO NOT execute a network request yet. The payload is
+  // built when the tab flushes, so it carries the page's final title (history
+  // has none yet for a new navigation) and the key present then.
+  PendingVisit visit;
+  visit.visit_id = visit_row.visit_id;
+  visit.url = url_row.url().spec();
+  visit.title = base::UTF16ToUTF8(url_row.title());
+  visit.visit_count = url_row.visit_count();
+  visit.typed_count = url_row.typed_count();
+  visit.last_visit_time_micros = static_cast<double>((url_row.last_visit() - base::Time::UnixEpoch()).InMicroseconds());
+  visit.visit_time_micros = static_cast<double>((visit_row.visit_time - base::Time::UnixEpoch()).InMicroseconds());
+  visit.from_visit = visit_row.referring_visit;
+  visit.external_referrer_url = visit_row.external_referrer_url.spec();
+  pending_visits_[nav_entry_id] = std::move(visit);
 
   // Race Condition Guard
-  auto duration_it = pending_durations_.find(nav_entry_id);
-  if (duration_it != pending_durations_.end()) {
-    double parked_duration = duration_it->second;
-    pending_durations_.erase(duration_it);
+  auto parked_it = pending_durations_.find(nav_entry_id);
+  if (parked_it != pending_durations_.end()) {
+    ParkedFlush parked = std::move(parked_it->second);
+    pending_durations_.erase(parked_it);
 
-    UpdateActiveDuration(nav_entry_id, parked_duration, /*is_final_flush=*/false);
+    UpdateActiveDuration(nav_entry_id, parked.duration_micros, parked.title, /*is_final_flush=*/false);
   }
 }
 
-void JatterFirebaseClient::UpdateActiveDuration(int nav_entry_id, double duration_micros, bool is_final_flush) {
+void JatterFirebaseClient::UpdateActiveDuration(int64_t nav_entry_id,
+                                                double duration_micros,
+                                                const std::string& title,
+                                                bool is_final_flush) {
   auto visit_it = pending_visits_.find(nav_entry_id);
   if (visit_it == pending_visits_.end()) {
     if (is_final_flush) {
       // The tab closed, but the DB never logged a valid visit for it. Drop the data.
       pending_durations_.erase(nav_entry_id);
     } else {
-      pending_durations_[nav_entry_id] = duration_micros;
+      pending_durations_[nav_entry_id] = ParkedFlush{duration_micros, title};
+    }
+    return;
+  }
+
+  // A page that was never on screen isn't sent. Its final flush frees it.
+  if (duration_micros <= 0) {
+    if (is_final_flush) {
+      pending_visits_.erase(visit_it);
     }
     return;
   }
@@ -270,24 +270,31 @@ void JatterFirebaseClient::UpdateActiveDuration(int nav_entry_id, double duratio
     }
   }
 
-  // Inject the updated foreground time
-  visit_it->second.Set("visitDuration", duration_micros);
+  // Read the key now, so a visit made before the key arrived is still encrypted
+  JatterTokenStorage* storage = JatterTokenStorage::GetOrCreate(profile);
+  std::optional<std::string> private_key = storage->GetPrivateKey();
+  std::optional<std::string> signature = storage->GetPrivateKeySignature();
 
-  base::DictValue cloned_visit = visit_it->second.Clone();
-  std::string parked_signature;
-  
-  if (const std::string* sig_ptr = cloned_visit.FindString("parkedKeySignature")) {
-    parked_signature = *sig_ptr;
-    cloned_visit.Remove("parkedKeySignature"); // Clean up before sending to backend
-  }
+  // Verify the key can actually be decoded before attempting encryption
+  std::string decoded_key;
+  bool can_encrypt = private_key && base::Base64Decode(*private_key, &decoded_key);
+
+  // The tab's title, set after history reported the visit, wins over the
+  // history row's, which is empty for a first visit
+  const PendingVisit& visit = visit_it->second;
+  base::DictValue visit_dict = BuildVisitDict(
+      visit.visit_id, visit.url, title.empty() ? visit.title : title,
+      visit.visit_count, visit.typed_count, visit.last_visit_time_micros,
+      visit.visit_time_micros, visit.from_visit, visit.external_referrer_url,
+      duration_micros, base::DictValue(), can_encrypt ? private_key : std::nullopt);
 
   base::ListValue visits_list;
-  visits_list.Append(std::move(cloned_visit)); 
+  visits_list.Append(std::move(visit_dict));
 
   base::DictValue body;
   body.Set("profileGuid", profile_guid);
-  if (!parked_signature.empty()) {
-    body.Set("keySignature", parked_signature); // Attach to root
+  if (can_encrypt && signature) {
+    body.Set("keySignature", *signature); // Attach to root
   }
   body.Set("visits", std::move(visits_list));
 
