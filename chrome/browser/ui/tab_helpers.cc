@@ -541,7 +541,11 @@ void TabHelpers::AttachTabHelpers(WebContents* web_contents) {
   }
   PrefsTabHelper::CreateForWebContents(web_contents);
   prerender::NoStatePrefetchTabHelper::CreateForWebContents(web_contents);
-  RagIngestionTabHelper::CreateForWebContents(web_contents);
+  // Never for Incognito: its pages must not reach the original profile's
+  // learning service.
+  if (!profile->IsOffTheRecord()) {
+    RagIngestionTabHelper::CreateForWebContents(web_contents);
+  }
   JatterAnalyticsTabHelper::CreateForWebContents(web_contents);
   JatterTabHelper::CreateForWebContents(web_contents);
   // JatterNtpNavigationObserver::CreateForWebContents(web_contents);

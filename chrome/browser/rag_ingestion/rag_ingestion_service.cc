@@ -10,12 +10,16 @@
 #include "base/base64.h"
 #include "base/containers/span.h"
 #include "base/files/file_util.h"
+#include "base/hash/hash.h"
 #include "base/json/json_reader.h"
 #include "base/logging.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/escape.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
@@ -25,6 +29,7 @@
 #include "chrome/browser/jatter/jatter_token_storage.h"
 #include "chrome/browser/jatter/encryption/jatter_encryptor.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/rag_ingestion/rag_ingestion_anon_loader.h"
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_list.h"
@@ -39,6 +44,7 @@
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/service_process_host.h"
 #include "content/public/browser/storage_partition.h"
+#include "content/public/browser/storage_partition_config.h"
 #include "crypto/random.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "sandbox/policy/mojom/sandbox.mojom.h"
@@ -46,6 +52,7 @@
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "third_party/boringssl/src/include/openssl/cipher.h"
+#include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/boringssl/src/include/openssl/evp.h"
 #include "third_party/re2/src/re2/re2.h"
 #include "ui/gfx/image/image_skia.h"
@@ -59,6 +66,38 @@ inline sandbox::mojom::Sandbox GetServiceSandboxType<rag_ingestion::mojom::PdfTe
 }  // namespace content
 
 namespace {
+
+// How long the backend's answer about a site is reused. Short for "allowed",
+// so that turning learning off in the web app stops uploads within a minute.
+// "Undecided" isn't reused: right after the user allows a site, the backend
+// may not have recorded it yet.
+constexpr base::TimeDelta kAllowedPermissionCacheDuration = base::Minutes(1);
+constexpr base::TimeDelta kBlockedPermissionCacheDuration = base::Minutes(5);
+// How old an answer may be and still stand in when the backend is down.
+constexpr base::TimeDelta kMaxStalePermissionAge = base::Hours(1);
+
+constexpr base::TimeDelta kVerdictCacheDuration = base::Minutes(10);
+constexpr size_t kMaxCachedVerdicts = 1000;
+
+constexpr base::TimeDelta kIngestionDedupDuration = base::Hours(1);
+constexpr size_t kMaxRecentIngestions = 500;
+
+constexpr size_t kMaxFilteredPageBytes = 10 * 1024 * 1024;
+
+// A partition whose clearing never reports back is reused after this anyway,
+// so that one stuck clearing doesn't stop every later check.
+constexpr base::TimeDelta kMaxAnonymousSlotClearTime = base::Seconds(5);
+
+std::string VerdictCacheKey(const GURL& url) {
+  return url.GetWithoutRef().spec();
+}
+
+content::StoragePartitionConfig AnonymousPartition(Profile* profile,
+                                                   size_t slot) {
+  return content::StoragePartitionConfig::Create(
+      profile, base::StrCat({"jatter_anon_", base::NumberToString(slot)}),
+      /*partition_name=*/"", /*in_memory=*/true);
+}
 
 std::string GetIngestionMimeType(download::DownloadItem* item) {
   std::string network_mime = base::ToLowerASCII(item->GetMimeType());
@@ -119,7 +158,22 @@ void RagIngestionService::InitializeDownloadObserver() {
   }
 }
 
-RagIngestionService::RagIngestionService(Profile* profile) : profile_(profile) {
+RagIngestionService::AnonSlot::AnonSlot() = default;
+RagIngestionService::AnonSlot::~AnonSlot() = default;
+
+RagIngestionService::AnonRequest::AnonRequest(int id,
+                                              const GURL& url,
+                                              AnonPageCallback callback)
+    : id(id), url(url), callback(std::move(callback)) {}
+RagIngestionService::AnonRequest::AnonRequest(AnonRequest&&) = default;
+RagIngestionService::AnonRequest& RagIngestionService::AnonRequest::operator=(
+    AnonRequest&&) = default;
+RagIngestionService::AnonRequest::~AnonRequest() = default;
+
+RagIngestionService::RagIngestionService(Profile* profile)
+    : profile_(profile),
+      verdict_cache_(kMaxCachedVerdicts),
+      recent_ingestions_(kMaxRecentIngestions) {
   network_client_ = std::make_unique<RagIngestionNetworkClient>(profile);
   // StartServiceLoops();
   if (HostContentSettingsMap* map = HostContentSettingsMapFactory::GetForProfile(profile_)) {
@@ -142,6 +196,13 @@ RagIngestionService::BackendPermissionInfo::~BackendPermissionInfo() = default;
 void RagIngestionService::Shutdown() {  
   // Cancel and clean up any pending concurrent network requests
   metadata_loaders_.clear();
+
+  // Close the hidden pages before the profile goes.
+  anon_queue_.clear();
+  for (AnonSlot& slot : anon_slots_) {
+    slot.loader.reset();
+    slot.callback.Reset();
+  }
 
   content::DownloadManager* download_manager = profile_->GetDownloadManager();
   if (download_manager) {
@@ -222,6 +283,9 @@ void RagIngestionService::OnContentSettingChanged(
   // Ignore changes triggered by a backend sync (prevents infinite loop)
   if (is_updating_from_backend_) return;
 
+  // The user changed a site: ask the backend afresh.
+  permission_cache_.clear();
+
   GURL url(primary_pattern.ToString());
   if (!url.is_valid()) return;
 
@@ -280,15 +344,31 @@ void RagIngestionService::CheckBackendStatus(
     return;
   }
 
+  url::Origin origin = url::Origin::Create(url);
+  auto cached = permission_cache_.find(origin);
+  if (cached != permission_cache_.end()) {
+    const BackendPermissionInfo& info = cached->second.info;
+    base::TimeDelta max_age = info.status == BackendStatus::kKnownAllowed
+                                  ? kAllowedPermissionCacheDuration
+                                  : kBlockedPermissionCacheDuration;
+    if (base::TimeTicks::Now() - cached->second.fetched < max_age) {
+      // Asynchronous, like the network answer.
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(std::move(callback), info));
+      return;
+    }
+  }
+
   // Ask Network Client
   network_client_->CheckDomainPermission(
       url,
       base::BindOnce(&RagIngestionService::OnBackendResponse,
-                     weak_factory_.GetWeakPtr(), 
+                     weak_factory_.GetWeakPtr(), origin,
                      std::move(callback)));
 }
 
 void RagIngestionService::OnBackendResponse(
+    const url::Origin& origin,
     base::OnceCallback<void(BackendPermissionInfo)> client_callback,
     std::optional<base::Value> result) {
   
@@ -296,8 +376,16 @@ void RagIngestionService::OnBackendResponse(
 
   if (!result || !result->is_dict()) {
     // [REQ 8] Network or parsing error occurred
-    info.is_error = true;
     LOG(ERROR) << "[RAG] getIngestionPermission API failed.";
+    auto cached = permission_cache_.find(origin);
+    if (cached != permission_cache_.end() &&
+        base::TimeTicks::Now() - cached->second.fetched <
+            kMaxStalePermissionAge) {
+      info = cached->second.info;
+      info.is_stale = true;
+    } else {
+      info.is_error = true;
+    }
     std::move(client_callback).Run(info);
     return;
   }
@@ -350,7 +438,144 @@ void RagIngestionService::OnBackendResponse(
 #ifndef JATTER_PRODUCTION_MODE
   LOG(INFO) << "[RAG] Backend Status Check: " << (int)info.status;
 #endif
+  if (info.status == BackendStatus::kUnknown) {
+    permission_cache_.erase(origin);
+  } else {
+    permission_cache_[origin] = {info, base::TimeTicks::Now()};
+  }
   std::move(client_callback).Run(info);
+}
+
+// ===========================================================================
+// DETECTION SUPPORT
+// ===========================================================================
+
+int RagIngestionService::LoadAnonymousCopy(const GURL& url,
+                                           AnonPageCallback callback) {
+  int id = next_anon_request_id_++;
+  anon_queue_.emplace_back(id, url, std::move(callback));
+  StartQueuedAnonymousCopies();
+  return id;
+}
+
+void RagIngestionService::CancelAnonymousCopy(int request_id) {
+  if (request_id == 0) {
+    return;
+  }
+  for (auto it = anon_queue_.begin(); it != anon_queue_.end(); ++it) {
+    if (it->id == request_id) {
+      anon_queue_.erase(it);
+      return;
+    }
+  }
+  for (size_t i = 0; i < anon_slots_.size(); ++i) {
+    if (anon_slots_[i].loader && anon_slots_[i].request_id == request_id) {
+      ReleaseAnonymousSlot(i);
+      return;
+    }
+  }
+}
+
+void RagIngestionService::StartQueuedAnonymousCopies() {
+  for (size_t i = 0; i < anon_slots_.size() && !anon_queue_.empty(); ++i) {
+    AnonSlot& slot = anon_slots_[i];
+    if (slot.loader || slot.clearing) {
+      continue;
+    }
+    AnonRequest request = std::move(anon_queue_.front());
+    anon_queue_.pop_front();
+    slot.request_id = request.id;
+    slot.callback = std::move(request.callback);
+    slot.loader = std::make_unique<AnonPageLoader>(
+        profile_, AnonymousPartition(profile_, i), request.url,
+        base::BindOnce(&RagIngestionService::OnAnonymousCopyLoaded,
+                       weak_factory_.GetWeakPtr(), i));
+    slot.loader->Start();
+  }
+}
+
+void RagIngestionService::OnAnonymousCopyLoaded(size_t slot,
+                                                rag_ingestion::AnonPage page) {
+  AnonPageCallback callback = std::move(anon_slots_[slot].callback);
+  ReleaseAnonymousSlot(slot);
+  if (callback) {
+    std::move(callback).Run(std::move(page));
+  }
+}
+
+void RagIngestionService::ReleaseAnonymousSlot(size_t slot) {
+  AnonSlot& s = anon_slots_[slot];
+  s.loader.reset();
+  s.callback.Reset();
+  s.request_id = 0;
+  s.clearing = true;
+  const int generation = ++s.clear_generation;
+  // The next copy starts with no cookies or storage from this one. The HTTP
+  // cache stays: it holds only what anonymous loads fetched, and spares the
+  // next check on the same site its scripts and styles.
+  content::StoragePartition* partition =
+      profile_->GetStoragePartition(AnonymousPartition(profile_, slot));
+  partition->ClearData(
+      content::StoragePartition::REMOVE_DATA_MASK_ALL &
+          ~content::StoragePartition::REMOVE_DATA_MASK_SHADER_CACHE,
+      blink::StorageKey(), base::Time(), base::Time::Max(),
+      base::BindOnce(&RagIngestionService::OnAnonymousSlotCleared,
+                     weak_factory_.GetWeakPtr(), slot, generation));
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&RagIngestionService::OnAnonymousSlotCleared,
+                     weak_factory_.GetWeakPtr(), slot, generation),
+      kMaxAnonymousSlotClearTime);
+}
+
+void RagIngestionService::OnAnonymousSlotCleared(size_t slot, int generation) {
+  AnonSlot& s = anon_slots_[slot];
+  if (!s.clearing || s.clear_generation != generation) {
+    return;
+  }
+  s.clearing = false;
+  StartQueuedAnonymousCopies();
+}
+
+std::optional<rag_ingestion::Verdict> RagIngestionService::GetCachedVerdict(
+    const GURL& url) {
+  auto it = verdict_cache_.Get(VerdictCacheKey(url));
+  if (it == verdict_cache_.end()) {
+    return std::nullopt;
+  }
+  if (base::TimeTicks::Now() - it->second.time >= kVerdictCacheDuration) {
+    verdict_cache_.Erase(it);
+    return std::nullopt;
+  }
+  return it->second.verdict;
+}
+
+void RagIngestionService::CacheVerdict(const GURL& url,
+                                       rag_ingestion::Verdict verdict) {
+  if (!rag_ingestion::IsCacheableVerdict(verdict)) {
+    return;
+  }
+  verdict_cache_.Put(VerdictCacheKey(url),
+                    CachedVerdict{verdict, base::TimeTicks::Now()});
+}
+
+void RagIngestionService::ForgetVerdict(const GURL& url) {
+  auto it = verdict_cache_.Peek(VerdictCacheKey(url));
+  if (it != verdict_cache_.end()) {
+    verdict_cache_.Erase(it);
+  }
+}
+
+bool RagIngestionService::RecordIngestion(const GURL& url,
+                                          std::string_view text) {
+  size_t key = base::FastHash(
+      base::StrCat({url.GetWithoutRef().spec(), "\n", text}));
+  base::TimeTicks now = base::TimeTicks::Now();
+  auto it = recent_ingestions_.Get(key);
+  bool is_new = it == recent_ingestions_.end() ||
+                now - it->second >= kIngestionDedupDuration;
+  recent_ingestions_.Put(key, std::move(now));
+  return is_new;
 }
 
 // // ===========================================================================
@@ -835,6 +1060,28 @@ std::string RagIngestionService::FilterMhtmlToTextOnly(const std::string& mhtml)
 #endif
             
   return filtered_mhtml;
+}
+
+void RagIngestionService::UploadFilteredPage(const GURL& url,
+                                             const std::string& page_title,
+                                             std::string filtered_mhtml) {
+  if (filtered_mhtml.empty()) {
+    return;
+  }
+  if (filtered_mhtml.size() > kMaxFilteredPageBytes) {
+#ifndef JATTER_PRODUCTION_MODE
+    LOG(WARNING) << "[RAG] Filtered page too large (" << filtered_mhtml.size()
+                 << " bytes). Skipping upload.";
+#endif
+    return;
+  }
+  if (!network_client_) {
+    return;
+  }
+  network_client_->UploadRawDocument(
+      url, page_title, filtered_mhtml, "multipart/related", "page.mhtml",
+      base::BindOnce(&RagIngestionService::OnDocumentParsed,
+                     weak_factory_.GetWeakPtr(), url));
 }
 
 void RagIngestionService::StartDocumentIngestion(const GURL& url,

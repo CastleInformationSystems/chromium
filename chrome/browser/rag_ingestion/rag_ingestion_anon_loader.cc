@@ -1,154 +1,177 @@
-// chrome/browser/rag_ingestion/rag_ingestion_anon_loader.cc
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
 #include "chrome/browser/rag_ingestion/rag_ingestion_anon_loader.h"
 
-#include "base/uuid.h"
+#include <utility>
+
+#include "base/functional/bind.h"
+#include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/rag_ingestion/rag_ingestion_page_extraction.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
-#include "content/public/common/content_switches.h"
+#include "net/http/http_response_headers.h"
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
 
-namespace {
-const int kAnonLoaderWorldId = 1; 
+using rag_ingestion::AnonLoadOutcome;
+
+AnonPageLoader::AnonPageLoader(Profile* profile,
+                               const content::StoragePartitionConfig& partition,
+                               const GURL& url,
+                               Callback callback)
+    : profile_(profile),
+      partition_(partition),
+      url_(url),
+      callback_(std::move(callback)) {}
+
+AnonPageLoader::~AnonPageLoader() {
+  // Destroying the page cancels a navigation still under way, and that
+  // reports to the page's observers: stop observing first, while this loader
+  // is still whole.
+  finished_ = true;
+  Observe(nullptr);
+  extractor_.reset();
+  contents_.reset();
 }
 
-AnonPageLoader::AnonPageLoader(Profile* profile, const GURL& url, OnLoadedCallback callback)
-    : profile_(profile), url_(url), callback_(std::move(callback)) {}
-
-AnonPageLoader::~AnonPageLoader() = default;
-
 void AnonPageLoader::Start() {
-  // 1. Create a unique, isolated, in-memory storage partition on the MAIN profile.
-  // This provides cookie-less anonymity without triggering ProfileDestroyer UAFs.
-  auto partition_config = content::StoragePartitionConfig::Create(
-      profile_, 
-      "anon_loader_" + base::Uuid::GenerateRandomV4().AsLowercaseString(), 
-      "",   // partition_name
-      true  // in_memory
-  );
-
+  // A partition of the main profile rather than an off-the-record profile:
+  // it has none of the user's cookies or storage, and needs no profile of its
+  // own to be created and destroyed.
   scoped_refptr<content::SiteInstance> site_instance =
-      content::SiteInstance::CreateForFixedStoragePartition(
-          profile_, url_, partition_config);
+      content::SiteInstance::CreateForFixedStoragePartition(profile_, url_,
+                                                            partition_);
 
-  // 2. Attach the WebContents to the MAIN profile, but securely isolated by the SiteInstance
-  content::WebContents::CreateParams create_params(profile_, std::move(site_instance));
-  create_params.initially_hidden = true; 
+  content::WebContents::CreateParams create_params(profile_,
+                                                   std::move(site_instance));
+  create_params.initially_hidden = true;
   create_params.is_never_composited = true;
-  
-  headless_contents_ = content::WebContents::Create(create_params);
-  headless_contents_->SetAudioMuted(true);
-  blink::web_pref::WebPreferences prefs = 
-      headless_contents_->GetOrCreateWebPreferences();
+  contents_ = content::WebContents::Create(create_params);
+  contents_->SetAudioMuted(true);
+  blink::web_pref::WebPreferences prefs =
+      contents_->GetOrCreateWebPreferences();
   prefs.hide_scrollbars = true;
-  headless_contents_->SetWebPreferences(prefs);
-  
-  // Observe the new WebContents
-  Observe(headless_contents_.get());
+  contents_->SetWebPreferences(prefs);
 
-  content::NavigationController::LoadURLParams load_params(url_);
-  headless_contents_->GetController().LoadURLWithParams(load_params);
+  Observe(contents_.get());
+
+  timeout_.Start(FROM_HERE, kTimeout,
+                 base::BindOnce(&AnonPageLoader::OnTimeout,
+                                base::Unretained(this)));
+
+  contents_->GetController().LoadURLWithParams(
+      content::NavigationController::LoadURLParams(url_));
+}
+
+void AnonPageLoader::AppendToChain(const GURL& url) {
+  if (result_.url_chain.empty() || result_.url_chain.back() != url) {
+    result_.url_chain.push_back(url);
+  }
 }
 
 void AnonPageLoader::DidFinishNavigation(content::NavigationHandle* handle) {
-  // We only care about the primary main frame (ignore iframes/ads)
-  if (!handle->IsInPrimaryMainFrame() || !handle->HasCommitted()) return;
-
-  // ==========================================
-  // Ignore Same-Document Navigations
-  // ==========================================
-  // If JavaScript just changed the #hash or pushed a history state, 
-  // there are no new HTTP headers. Keep the old URL and status code!
-  if (handle->IsSameDocument()) {
-      last_committed_url_ = handle->GetURL(); // Update URL just in case
-      return; // Do NOT touch last_http_status_code_!
+  if (finished_ || !handle->IsInPrimaryMainFrame()) {
+    return;
   }
 
-  last_committed_url_ = handle->GetURL();
-
-  if (handle->GetResponseHeaders()) {
-    last_http_status_code_ = handle->GetResponseHeaders()->response_code();
-  } else {
-    // Fallback for some error pages or file://
-    last_http_status_code_ = 0; 
-  }
-}
-
-void AnonPageLoader::DOMContentLoaded(content::RenderFrameHost* render_frame_host) {
-  // We only care about the main frame, not iframes within the anon page
-  if (!render_frame_host->IsInPrimaryMainFrame()) return;
-  if (callback_run_) return;
-
-  // The hidden tab has built the DOM. Give it 1.5 seconds to execute any 
-  // client-side rendering (React/Vue) before we scrape it.
-  extraction_timer_.Start(
-      FROM_HERE, base::Milliseconds(1500),
-      base::BindOnce(&AnonPageLoader::ExecuteExtraction, base::Unretained(this), 1));
-}
-
-void AnonPageLoader::ExecuteExtraction(int attempt) {
-  if (callback_run_) return;
-
-  content::RenderFrameHost* rfh = headless_contents_->GetPrimaryMainFrame();
-
-  if (!rfh || !rfh->IsRenderFrameLive() || rfh->IsErrorDocument()) {
-    if (!callback_run_ && callback_) {
-      callback_run_ = true;
-      std::move(callback_).Run({"", last_http_status_code_, last_committed_url_});
+  if (!handle->HasCommitted()) {
+    // The first load went nowhere: a download, a 204, a blocked request.
+    if (result_.http_status == 0 && result_.url_chain.empty()) {
+      Finish(AnonLoadOutcome::kFailed);
     }
     return;
   }
 
-  static const char16_t kScript[] = uR"(
-    (() => {
-      if (!document.body) return "";
-      
-      // 1. Clone the body in memory so we don't destroy the live page
-      let clone = document.body.cloneNode(true);
-      
-      // 2. Destroy all non-text tags from the clone
-      let badTags = clone.querySelectorAll(
-          'script, style, noscript, svg, img, video, ' + 
-          'select, template, dialog, ' +
-          '[aria-hidden="true"], [hidden], ' + 
-          '[style*="display: none"], [style*="display:none"]'
-      );
-      badTags.forEach(tag => tag.remove());
-      
-      // 3. Extract textContent (which ignores CSS visibility completely)
-      // and collapse the massive whitespaces into single spaces.
-      return clone.textContent.replace(/\s+/g, ' ').trim();
-    })();
-  )";
-  
-  rfh->ExecuteJavaScriptInIsolatedWorld(
-      kScript,
-      base::BindOnce(
-          [](base::WeakPtr<AnonPageLoader> loader, int attempt, base::Value result) {
-            if (!loader) return;
-            
-            std::string text = result.is_string() ? result.GetString() : "";
+  // Client-side routes count: an app that pushes /login to anonymous
+  // visitors says as much as a server redirect.
+  if (handle->IsSameDocument()) {
+    AppendToChain(handle->GetURL());
+    return;
+  }
 
-            // C++ POLLING LOGIC
-            // If the text is empty and we haven't maxed out our 6 attempts, wait 500ms and try again
-            if (text.length() < 500 && attempt < 10) {
-                loader->extraction_timer_.Start(
-                    FROM_HERE, base::Milliseconds(300),
-                    base::BindOnce(&AnonPageLoader::ExecuteExtraction, loader, attempt + 1));
-                return;
-            }
+  // A new document: server redirects, then where it landed. A client-side
+  // redirect (location.href = ...) comes here again.
+  for (const GURL& hop : handle->GetRedirectChain()) {
+    AppendToChain(hop);
+  }
+  AppendToChain(handle->GetURL());
 
-            // We either got the text, or we hit our attempt limit. Fire the callback.
-            loader->callback_run_ = true;
-            AnonPageResult final_result{text, loader->last_http_status_code_, loader->last_committed_url_};
-            
-            if (loader->callback_) {
-              std::move(loader->callback_).Run(final_result);
-            }
-          },
-          weak_factory_.GetWeakPtr(), attempt),
-      kAnonLoaderWorldId 
-  );
+  extractor_.reset();
+  result_.http_status = 0;
+  result_.www_authenticate = false;
+  result_.bot_protection = rag_ingestion::BotProtection::kNone;
+  if (const net::HttpResponseHeaders* headers = handle->GetResponseHeaders()) {
+    result_.http_status = headers->response_code();
+    result_.www_authenticate = headers->HasHeader("www-authenticate");
+    result_.bot_protection = rag_ingestion::DetectBotProtection(*headers);
+  }
+
+  if (handle->IsErrorPage()) {
+    // An empty 401 or 404 still tells its status; a network error doesn't.
+    Finish(result_.http_status ? AnonLoadOutcome::kNoText
+                               : AnonLoadOutcome::kFailed);
+  }
+}
+
+void AnonPageLoader::DOMContentLoaded(content::RenderFrameHost* frame) {
+  if (finished_ || frame != contents_->GetPrimaryMainFrame()) {
+    return;
+  }
+  extractor_ = std::make_unique<rag_ingestion::PageExtractor>(
+      frame, base::BindOnce(&AnonPageLoader::OnExtracted,
+                            weak_factory_.GetWeakPtr()));
+  extractor_->Start();
+}
+
+void AnonPageLoader::PrimaryMainFrameRenderProcessGone(
+    base::TerminationStatus status) {
+  Finish(result_.http_status ? AnonLoadOutcome::kNoText
+                             : AnonLoadOutcome::kFailed);
+}
+
+void AnonPageLoader::OnExtracted(
+    std::optional<rag_ingestion::PageSignals> signals) {
+  if (finished_) {
+    return;
+  }
+  if (!signals) {
+    // The document went away, most likely for a client-side redirect: wait
+    // for the next one, or the timeout.
+    return;
+  }
+  result_.signals = std::move(*signals);
+  Finish(AnonLoadOutcome::kLoaded);
+}
+
+void AnonPageLoader::OnTimeout() {
+  Finish(result_.http_status ? AnonLoadOutcome::kNoText
+                             : AnonLoadOutcome::kFailed);
+}
+
+void AnonPageLoader::Finish(AnonLoadOutcome outcome) {
+  if (finished_) {
+    return;
+  }
+  finished_ = true;
+  result_.outcome = outcome;
+  timeout_.Stop();
+  extractor_.reset();
+  Observe(nullptr);
+  // Posted: this may run inside one of the WebContents' observer calls, where
+  // its owner can't delete it. The owner deletes the page as soon as this
+  // runs.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&AnonPageLoader::RunCallback,
+                                weak_factory_.GetWeakPtr()));
+}
+
+void AnonPageLoader::RunCallback() {
+  if (callback_) {
+    std::move(callback_).Run(std::move(result_));
+  }
 }
