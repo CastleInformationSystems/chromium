@@ -10,7 +10,6 @@
 #include "base/base64.h"
 #include "base/containers/span.h"
 #include "base/files/file_util.h"
-#include "base/hash/hash.h"
 #include "base/json/json_reader.h"
 #include "base/logging.h"
 #include "base/numerics/safe_conversions.h"
@@ -67,30 +66,15 @@ inline sandbox::mojom::Sandbox GetServiceSandboxType<rag_ingestion::mojom::PdfTe
 
 namespace {
 
-// How long the backend's answer about a site is reused. Short for "allowed",
-// so that turning learning off in the web app stops uploads within a minute.
-// "Undecided" isn't reused: right after the user allows a site, the backend
-// may not have recorded it yet.
-constexpr base::TimeDelta kAllowedPermissionCacheDuration = base::Minutes(1);
-constexpr base::TimeDelta kBlockedPermissionCacheDuration = base::Minutes(5);
-// How old an answer may be and still stand in when the backend is down.
-constexpr base::TimeDelta kMaxStalePermissionAge = base::Hours(1);
-
-constexpr base::TimeDelta kVerdictCacheDuration = base::Minutes(10);
-constexpr size_t kMaxCachedVerdicts = 1000;
-
-constexpr base::TimeDelta kIngestionDedupDuration = base::Hours(1);
-constexpr size_t kMaxRecentIngestions = 500;
+using rag_ingestion::kAllowedPermissionCacheDuration;
+using rag_ingestion::kBlockedPermissionCacheDuration;
+using rag_ingestion::kMaxStalePermissionAge;
 
 constexpr size_t kMaxFilteredPageBytes = 10 * 1024 * 1024;
 
 // A partition whose clearing never reports back is reused after this anyway,
 // so that one stuck clearing doesn't stop every later check.
 constexpr base::TimeDelta kMaxAnonymousSlotClearTime = base::Seconds(5);
-
-std::string VerdictCacheKey(const GURL& url) {
-  return url.GetWithoutRef().spec();
-}
 
 content::StoragePartitionConfig AnonymousPartition(Profile* profile,
                                                    size_t slot) {
@@ -171,9 +155,7 @@ RagIngestionService::AnonRequest& RagIngestionService::AnonRequest::operator=(
 RagIngestionService::AnonRequest::~AnonRequest() = default;
 
 RagIngestionService::RagIngestionService(Profile* profile)
-    : profile_(profile),
-      verdict_cache_(kMaxCachedVerdicts),
-      recent_ingestions_(kMaxRecentIngestions) {
+    : profile_(profile) {
   network_client_ = std::make_unique<RagIngestionNetworkClient>(profile);
   // StartServiceLoops();
   if (HostContentSettingsMap* map = HostContentSettingsMapFactory::GetForProfile(profile_)) {
@@ -539,43 +521,21 @@ void RagIngestionService::OnAnonymousSlotCleared(size_t slot, int generation) {
 
 std::optional<rag_ingestion::Verdict> RagIngestionService::GetCachedVerdict(
     const GURL& url) {
-  auto it = verdict_cache_.Get(VerdictCacheKey(url));
-  if (it == verdict_cache_.end()) {
-    return std::nullopt;
-  }
-  if (base::TimeTicks::Now() - it->second.time >= kVerdictCacheDuration) {
-    verdict_cache_.Erase(it);
-    return std::nullopt;
-  }
-  return it->second.verdict;
+  return verdict_cache_.Get(url);
 }
 
 void RagIngestionService::CacheVerdict(const GURL& url,
                                        rag_ingestion::Verdict verdict) {
-  if (!rag_ingestion::IsCacheableVerdict(verdict)) {
-    return;
-  }
-  verdict_cache_.Put(VerdictCacheKey(url),
-                    CachedVerdict{verdict, base::TimeTicks::Now()});
+  verdict_cache_.Put(url, verdict);
 }
 
 void RagIngestionService::ForgetVerdict(const GURL& url) {
-  auto it = verdict_cache_.Peek(VerdictCacheKey(url));
-  if (it != verdict_cache_.end()) {
-    verdict_cache_.Erase(it);
-  }
+  verdict_cache_.Forget(url);
 }
 
 bool RagIngestionService::RecordIngestion(const GURL& url,
                                           std::string_view text) {
-  size_t key = base::FastHash(
-      base::StrCat({url.GetWithoutRef().spec(), "\n", text}));
-  base::TimeTicks now = base::TimeTicks::Now();
-  auto it = recent_ingestions_.Get(key);
-  bool is_new = it == recent_ingestions_.end() ||
-                now - it->second >= kIngestionDedupDuration;
-  recent_ingestions_.Put(key, std::move(now));
-  return is_new;
+  return recent_ingestions_.Record(url, text);
 }
 
 // // ===========================================================================

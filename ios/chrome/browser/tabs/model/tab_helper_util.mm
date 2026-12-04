@@ -515,7 +515,8 @@ void AttachTabHelpers(web::WebState* web_state, TabHelperFilter filter_flags) {
   attacher.CreateWhen<JatterAuthorizationHandler>(
       attacher.IsForStandardNavigation(), profile);
 
-  // Wire up the RAG Ingestion state machine for standard tabs
+  // Login-gated page detection, for standard tabs. Never Incognito: its
+  // pages must not be checked, sent to the backend or uploaded.
   attacher.CreateWhen<RagIngestionTabHelper>(
-      attacher.IsForStandardNavigation());
+      attacher.IsForStandardNavigation() && !attacher.IsOffTheRecord());
 }

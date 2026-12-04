@@ -102,6 +102,20 @@ TEST(AuthWallClassifierTest, TokenizesChineseAndJapanese) {
   EXPECT_GE(TokenizeWords("Привет мир, это тестовая страница").size(), 4u);
 }
 
+TEST(AuthWallClassifierTest, UnspacedScriptsGivePairsOfCharacters) {
+  // The same on every platform, with or without ICU's word dictionaries.
+  EXPECT_EQ((std::set<std::u16string>{u"北京", u"京开", u"开会"}),
+            TokenizeWords("北京开会"));
+  EXPECT_EQ((std::set<std::u16string>{u"東京", u"京都"}),
+            TokenizeWords("東京都"));
+  // Punctuation, spaces and other scripts end a run.
+  EXPECT_EQ((std::set<std::u16string>{u"東京", u"大阪", u"tokyo"}),
+            TokenizeWords("東京、大阪 Tokyo"));
+  // A lone character is kept.
+  EXPECT_EQ((std::set<std::u16string>{u"雨"}), TokenizeWords("雨"));
+  EXPECT_GE(TokenizeWords("สวัสดีครับ ยินดีต้อนรับ").size(), 8u);
+}
+
 TEST(AuthWallClassifierTest, ContainmentIsShareOfLiveWords) {
   std::set<std::u16string> live = {u"alpha", u"beta", u"gamma", u"delta"};
   std::set<std::u16string> anon = {u"alpha", u"beta", u"omega"};

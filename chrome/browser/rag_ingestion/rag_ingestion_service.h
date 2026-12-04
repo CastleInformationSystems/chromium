@@ -15,7 +15,6 @@
 #include <vector>
 
 #include "base/containers/circular_deque.h"
-#include "base/containers/lru_cache.h"
 #include "base/containers/unique_ptr_adapters.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -30,6 +29,7 @@
 #include "components/keyed_service/core/keyed_service.h"
 #include "content/public/browser/download_manager.h"
 #include "components/rag_ingestion/core/auth_wall_classifier.h"
+#include "components/rag_ingestion/core/detection_caches.h"
 #include "crypto/aead.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "url/gurl.h"
@@ -188,11 +188,6 @@ class RagIngestionService : public KeyedService,
     base::TimeTicks fetched;
   };
 
-  struct CachedVerdict {
-    rag_ingestion::Verdict verdict;
-    base::TimeTicks time;
-  };
-
   std::string GetRawPrivateKeyBase64() const; 
   std::string GetPrivateKeyBase64() const;
 
@@ -277,9 +272,8 @@ class RagIngestionService : public KeyedService,
   int next_anon_request_id_ = 1;
 
   std::map<url::Origin, CachedPermission> permission_cache_;
-  base::LRUCache<std::string, CachedVerdict> verdict_cache_;
-  // Hashes of URL and text of pages uploaded recently.
-  base::LRUCache<size_t, base::TimeTicks> recent_ingestions_;
+  rag_ingestion::VerdictCache verdict_cache_;
+  rag_ingestion::RecentIngestions recent_ingestions_;
 
   // Prevents infinite loops when syncing
   bool is_updating_from_backend_ = false; 

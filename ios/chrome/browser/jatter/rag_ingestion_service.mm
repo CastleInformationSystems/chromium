@@ -17,6 +17,7 @@
 #import "base/strings/escape.h"
 #import "base/strings/string_util.h"
 #import "base/strings/utf_string_conversions.h"
+#import "base/task/sequenced_task_runner.h"
 #import "base/task/single_thread_task_runner.h"
 #import "base/task/thread_pool.h"
 #import "components/content_settings/core/browser/host_content_settings_map.h"
@@ -69,7 +70,25 @@ RagIngestionService::BackendPermissionInfo::BackendPermissionInfo(
     const BackendPermissionInfo&) = default;
 RagIngestionService::BackendPermissionInfo::~BackendPermissionInfo() = default;
 
+RagIngestionService::AnonRequest::AnonRequest(int id,
+                                              AnonPageLoader::Params params,
+                                              AnonPageCallback callback)
+    : id(id), params(std::move(params)), callback(std::move(callback)) {}
+RagIngestionService::AnonRequest::AnonRequest(AnonRequest&&) = default;
+RagIngestionService::AnonRequest& RagIngestionService::AnonRequest::operator=(
+    AnonRequest&&) = default;
+RagIngestionService::AnonRequest::~AnonRequest() = default;
+
+RagIngestionService::RunningAnonCopy::RunningAnonCopy() = default;
+RagIngestionService::RunningAnonCopy::RunningAnonCopy(RunningAnonCopy&&) =
+    default;
+RagIngestionService::RunningAnonCopy&
+RagIngestionService::RunningAnonCopy::operator=(RunningAnonCopy&&) = default;
+RagIngestionService::RunningAnonCopy::~RunningAnonCopy() = default;
+
 void RagIngestionService::Shutdown() {
+  anon_queue_.clear();
+  running_anon_copies_.clear();
   metadata_loaders_.clear();
   if (HostContentSettingsMap* map = ios::HostContentSettingsMapFactory::GetForProfile(profile_)) {
       map->RemoveObserver(this);
@@ -115,6 +134,9 @@ void RagIngestionService::OnContentSettingChanged(
 
   if (!content_type_set.Contains(ContentSettingsType::RAG_INGESTION)) return;
   if (is_updating_from_backend_) return;
+  // The user changed a site's setting here: the backend's answers are about
+  // to change.
+  permission_cache_.clear();
 
   GURL url(primary_pattern.ToString());
   if (!url.is_valid()) return;
@@ -161,24 +183,49 @@ void RagIngestionService::CheckBackendStatus(
     return;
   }
 
+  url::Origin origin = url::Origin::Create(url);
+  auto cached = permission_cache_.find(origin);
+  if (cached != permission_cache_.end()) {
+    const BackendPermissionInfo& info = cached->second.info;
+    base::TimeDelta max_age =
+        info.status == BackendStatus::kKnownAllowed
+            ? rag_ingestion::kAllowedPermissionCacheDuration
+            : rag_ingestion::kBlockedPermissionCacheDuration;
+    if (base::TimeTicks::Now() - cached->second.fetched < max_age) {
+      // Asynchronous, like the network answer.
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(std::move(callback), info));
+      return;
+    }
+  }
+
   network_client_->CheckDomainPermission(
       url,
       base::BindOnce(&RagIngestionService::OnBackendResponse,
-                     weak_factory_.GetWeakPtr(), 
+                     weak_factory_.GetWeakPtr(), origin,
                      std::move(callback)));
 }
 
 void RagIngestionService::OnBackendResponse(
+    const url::Origin& origin,
     base::OnceCallback<void(BackendPermissionInfo)> client_callback,
     std::optional<base::Value> result) {
   
   BackendPermissionInfo info; 
 
   if (!result || !result->is_dict()) {
-    info.is_error = true;
 #ifndef JATTER_PRODUCTION_MODE
     LOG(ERROR) << "[RAG-iOS] getIngestionPermission API failed.";
 #endif
+    auto cached = permission_cache_.find(origin);
+    if (cached != permission_cache_.end() &&
+        base::TimeTicks::Now() - cached->second.fetched <
+            rag_ingestion::kMaxStalePermissionAge) {
+      info = cached->second.info;
+      info.is_stale = true;
+    } else {
+      info.is_error = true;
+    }
     std::move(client_callback).Run(info);
     return;
   }
@@ -218,8 +265,90 @@ void RagIngestionService::OnBackendResponse(
   info.last_success_at_ms = dict.FindDouble("lastSuccessAtMs").value_or(0);
   info.is_learning = dict.FindBool("isLearning").value_or(false);
   info.requires_upgrade = dict.FindBool("requiresUpgrade").value_or(false);
-  
+
+  // "Undecided" isn't reused: right after the user allows a site, the
+  // backend may not have recorded it yet.
+  if (info.status == BackendStatus::kUnknown) {
+    permission_cache_.erase(origin);
+  } else {
+    permission_cache_[origin] = {info, base::TimeTicks::Now()};
+  }
   std::move(client_callback).Run(info);
+}
+
+// ===========================================================================
+// DETECTION SUPPORT
+// ===========================================================================
+
+int RagIngestionService::LoadAnonymousCopy(AnonPageLoader::Params params,
+                                           AnonPageCallback callback) {
+  int id = next_anon_request_id_++;
+  anon_queue_.emplace_back(id, std::move(params), std::move(callback));
+  StartQueuedAnonymousCopies();
+  return id;
+}
+
+void RagIngestionService::CancelAnonymousCopy(int request_id) {
+  if (request_id == 0) {
+    return;
+  }
+  for (auto it = anon_queue_.begin(); it != anon_queue_.end(); ++it) {
+    if (it->id == request_id) {
+      anon_queue_.erase(it);
+      return;
+    }
+  }
+  if (running_anon_copies_.erase(request_id)) {
+    StartQueuedAnonymousCopies();
+  }
+}
+
+void RagIngestionService::StartQueuedAnonymousCopies() {
+  while (running_anon_copies_.size() < kMaxAnonymousCopies &&
+         !anon_queue_.empty()) {
+    AnonRequest request = std::move(anon_queue_.front());
+    anon_queue_.pop_front();
+    RunningAnonCopy& copy = running_anon_copies_[request.id];
+    copy.callback = std::move(request.callback);
+    copy.loader = std::make_unique<AnonPageLoader>(
+        std::move(request.params),
+        base::BindOnce(&RagIngestionService::OnAnonymousCopyLoaded,
+                       weak_factory_.GetWeakPtr(), request.id));
+    copy.loader->Start();
+  }
+}
+
+void RagIngestionService::OnAnonymousCopyLoaded(int request_id,
+                                                rag_ingestion::AnonPage page) {
+  auto it = running_anon_copies_.find(request_id);
+  if (it == running_anon_copies_.end()) {
+    return;
+  }
+  AnonPageCallback callback = std::move(it->second.callback);
+  running_anon_copies_.erase(it);
+  StartQueuedAnonymousCopies();
+  if (callback) {
+    std::move(callback).Run(std::move(page));
+  }
+}
+
+std::optional<rag_ingestion::Verdict> RagIngestionService::GetCachedVerdict(
+    const GURL& url) {
+  return verdict_cache_.Get(url);
+}
+
+void RagIngestionService::CacheVerdict(const GURL& url,
+                                       rag_ingestion::Verdict verdict) {
+  verdict_cache_.Put(url, verdict);
+}
+
+void RagIngestionService::ForgetVerdict(const GURL& url) {
+  verdict_cache_.Forget(url);
+}
+
+bool RagIngestionService::RecordIngestion(const GURL& url,
+                                          std::string_view text) {
+  return recent_ingestions_.Record(url, text);
 }
 
 void RagIngestionService::FetchRootPageMetadata(const GURL& root_url, 

@@ -125,7 +125,10 @@ const char* VerdictToString(Verdict verdict);
 // --- Helpers, exposed for tests and for the loaders. ---
 
 // Lower-cased words of `text`, split by ICU so that every script works.
-// Drops numbers, and ASCII words shorter than three letters.
+// Drops numbers, and ASCII words shorter than three letters. Scripts written
+// without spaces (Chinese, Japanese, Thai, ...) give overlapping pairs of
+// characters, so that every platform gets the same tokens whatever word
+// dictionaries its ICU data has.
 std::set<std::u16string> TokenizeWords(std::string_view utf8_text);
 
 // The share of `live`'s words that also appear in `anon`. 1 when `live` is

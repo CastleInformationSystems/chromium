@@ -5,7 +5,6 @@
 #ifndef CHROME_BROWSER_RAG_INGESTION_RAG_INGESTION_PAGE_EXTRACTION_H_
 #define CHROME_BROWSER_RAG_INGESTION_RAG_INGESTION_PAGE_EXTRACTION_H_
 
-#include <cstdint>
 #include <optional>
 
 #include "base/functional/callback.h"
@@ -13,6 +12,7 @@
 #include "base/timer/timer.h"
 #include "base/values.h"
 #include "components/rag_ingestion/core/auth_wall_classifier.h"
+#include "components/rag_ingestion/core/page_reading.h"
 #include "content/public/browser/weak_document_ptr.h"
 
 namespace content {
@@ -21,13 +21,10 @@ class RenderFrameHost;
 
 namespace rag_ingestion {
 
-// Reads a document's PageSignals once its text has stopped changing. The same
-// script reads the user's tab and the anonymous copy, so that identical pages
-// read the same.
-//
-// It probes the length of the document's text until it settles (or a few
-// seconds pass), then reads the text, password fields and sign-in or
-// sign-out links once.
+// Reads a document's PageSignals once its text has stopped changing, with the
+// scripts in components/rag_ingestion/core/page_reading.h. The same scripts
+// read the user's tab and the anonymous copy, on every platform, so that
+// identical pages read the same.
 class PageExtractor {
  public:
   using Callback = base::OnceCallback<void(std::optional<PageSignals>)>;
@@ -53,15 +50,10 @@ class PageExtractor {
 
   content::WeakDocumentPtr document_;
   Callback callback_;
-  int probes_ = 0;
-  int stable_probes_ = 0;
-  int64_t last_length_ = -1;
+  TextSettleTracker tracker_;
   base::OneShotTimer timer_;
   base::WeakPtrFactory<PageExtractor> weak_factory_{this};
 };
-
-// Exposed for tests: turns the extraction script's result into PageSignals.
-PageSignals ParsePageSignals(const base::Value& result);
 
 }  // namespace rag_ingestion
 

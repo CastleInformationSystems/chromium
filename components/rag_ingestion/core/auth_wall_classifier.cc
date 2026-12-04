@@ -6,10 +6,12 @@
 
 #include <algorithm>
 #include <string_view>
+#include <vector>
 
 #include "base/containers/fixed_flat_set.h"
 #include "base/i18n/break_iterator.h"
 #include "base/i18n/case_conversion.h"
+#include "base/i18n/char_iterator.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
@@ -22,6 +24,49 @@
 namespace rag_ingestion {
 
 namespace {
+
+// Scripts written without spaces between words. ICU splits them into words
+// with dictionaries that not every platform ships (iOS's ICU data has none),
+// so they are compared as overlapping pairs of characters instead: the same
+// tokens on every platform.
+bool IsUnspacedScript(int32_t c) {
+  return (c >= 0x0E00 && c <= 0x0EFF) ||  // Thai, Lao.
+         (c >= 0x1000 && c <= 0x109F) ||  // Myanmar.
+         (c >= 0x1780 && c <= 0x17FF) ||  // Khmer.
+         c == 0x3005 || c == 0x3006 ||     // Ideographic iteration marks.
+         (c >= 0x3040 && c <= 0x30FF) ||  // Hiragana, Katakana.
+         (c >= 0x31F0 && c <= 0x31FF) ||  // Katakana extensions.
+         (c >= 0x3400 && c <= 0x4DBF) ||  // CJK extension A.
+         (c >= 0x4E00 && c <= 0x9FFF) ||  // CJK ideographs.
+         (c >= 0xF900 && c <= 0xFAFF) ||  // CJK compatibility ideographs.
+         (c >= 0xFF66 && c <= 0xFF9F) ||  // Halfwidth Katakana.
+         (c >= 0x20000 && c <= 0x3FFFF);  // CJK extensions B and later.
+}
+
+bool StartsWithUnspacedScript(std::u16string_view text) {
+  return !text.empty() &&
+         IsUnspacedScript(base::i18n::UTF16CharIterator(text).get());
+}
+
+// Adds the overlapping pairs of characters of `run`, or `run` itself if it is
+// a single character.
+void AddCharacterPairs(std::u16string_view run,
+                       std::set<std::u16string>& tokens) {
+  std::vector<std::u16string_view> chars;
+  base::i18n::UTF16CharIterator it(run);
+  while (!it.end()) {
+    const size_t start = it.array_pos();
+    it.Advance();
+    chars.push_back(run.substr(start, it.array_pos() - start));
+  }
+  if (chars.size() == 1) {
+    tokens.emplace(chars[0]);
+    return;
+  }
+  for (size_t i = 0; i + 1 < chars.size(); ++i) {
+    tokens.insert(base::StrCat({chars[i], chars[i + 1]}));
+  }
+}
 
 // The anonymous copy needs at least this many words to count as rendered.
 constexpr size_t kMinAnonTokens = 5;
@@ -305,24 +350,36 @@ std::set<std::u16string> TokenizeWords(std::string_view utf8_text) {
   if (!iter.Init()) {
     return tokens;
   }
+  // Consecutive segments in unspaced scripts, however ICU split them.
+  std::u16string run;
   while (iter.Advance()) {
+    std::u16string_view word = iter.GetString();
+    if (StartsWithUnspacedScript(word)) {
+      run.append(word);
+      continue;
+    }
+    if (!run.empty()) {
+      AddCharacterPairs(run, tokens);
+      run.clear();
+    }
     if (!iter.IsWord()) {
       continue;
     }
-    std::u16string_view word = iter.GetString();
     // Numbers are counts, prices and dates: they churn between loads.
     if (std::ranges::any_of(word, [](char16_t c) {
           return base::IsAsciiDigit(c);
         })) {
       continue;
     }
-    // Short ASCII words are mostly stop words. Other scripts (Chinese,
-    // Japanese) carry meaning in two characters.
+    // Short ASCII words are mostly stop words.
     const size_t min_length = base::IsStringASCII(word) ? 3 : 2;
     if (word.size() < min_length) {
       continue;
     }
     tokens.insert(base::i18n::FoldCase(word));
+  }
+  if (!run.empty()) {
+    AddCharacterPairs(run, tokens);
   }
   return tokens;
 }

@@ -4,26 +4,36 @@
 
 import("//testing/test.gni")
 
-# Decides whether a page shows login-gated content. Pure, so that desktop,
-# Android and iOS share it.
+# Decides whether a page shows login-gated content, and how to read a page
+# for that decision. Pure, so that desktop, Android and iOS share it.
 static_library("core") {
   sources = [
     "auth_wall_classifier.cc",
     "auth_wall_classifier.h",
+    "detection_caches.cc",
+    "detection_caches.h",
+    "page_reading.cc",
+    "page_reading.h",
   ]
 
   deps = [
-    "//base",
     "//base:i18n",
     "//net",
   ]
 
-  public_deps = [ "//url" ]
+  public_deps = [
+    "//base",
+    "//url",
+  ]
 }
 
 # Standalone, so that it builds in seconds without browser_tests.
 test("rag_ingestion_core_unittests") {
-  sources = [ "auth_wall_classifier_unittest.cc" ]
+  sources = [
+    "auth_wall_classifier_unittest.cc",
+    "detection_caches_unittest.cc",
+    "page_reading_unittest.cc",
+  ]
 
   deps = [
     ":core",

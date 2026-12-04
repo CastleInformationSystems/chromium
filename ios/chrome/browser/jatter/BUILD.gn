@@ -1,5 +1,6 @@
 import("//build/config/jatter_args.gni")
 import("//build/config/ios/rules.gni")
+import("//testing/test.gni")
 import("//ios/web/public/js_messaging/optimize_ts.gni")
 
 config("jatter_env_config") {
@@ -72,9 +73,46 @@ optimize_ts("jatter_bridge_js") {
   sources = [ "jatter_bridge.ts" ]
 }
 
-# Compiles rag_ingestion.ts into rag_ingestion.js
-optimize_ts("rag_ingestion_js") {
-  sources = [ "rag_ingestion.ts" ]
+# The anonymous copy for login-gated page detection: WebKit and the shared
+# classifier only, so that its test needs no browser.
+source_set("rag_ingestion_anon_loader") {
+  sources = [
+    "rag_ingestion_anon_loader.h",
+    "rag_ingestion_anon_loader.mm",
+  ]
+
+  public_deps = [
+    "//base",
+    "//components/rag_ingestion/core",
+    "//url",
+  ]
+
+  deps = [
+    "//ios/web/js_messaging:web_view_js_utils",
+    "//ios/web/public/js_messaging:web_view_js_utils",
+    "//net",
+  ]
+
+  frameworks = [
+    "Foundation.framework",
+    "WebKit.framework",
+  ]
+}
+
+# Loads pages in a real web view from a local test server.
+test("ios_rag_ingestion_unittests") {
+  sources = [ "rag_ingestion_anon_loader_unittest.mm" ]
+
+  deps = [
+    ":rag_ingestion_anon_loader",
+    "//base",
+    "//base/test:run_all_unittests",
+    "//base/test:test_support",
+    "//net",
+    "//net:test_support",
+    "//testing/gtest",
+    "//url",
+  ]
 }
 
 source_set("jatter") {
@@ -84,12 +122,12 @@ source_set("jatter") {
     "jatter_java_script_feature.h",
     "jatter_java_script_feature.mm",
     "rag_commands.h",
-    "rag_ingestion_anon_loader.h",
-    "rag_ingestion_anon_loader.mm",
     "rag_ingestion_java_script_feature.h",
     "rag_ingestion_java_script_feature.mm",
     "rag_ingestion_network_client.h",
     "rag_ingestion_network_client.mm",
+    "rag_ingestion_page_extractor.h",
+    "rag_ingestion_page_extractor.mm",
     "rag_ingestion_service.h",
     "rag_ingestion_service.mm",
     "rag_ingestion_service_factory.h",
@@ -101,7 +139,7 @@ source_set("jatter") {
   deps = [
     ":jatter_bridge_js",
     ":jatter_core",
-    ":rag_ingestion_js",
+    ":rag_ingestion_anon_loader",
     ":resources",
     "//base",
     "//components/content_settings/core/browser",
@@ -111,6 +149,7 @@ source_set("jatter") {
     "//components/keyed_service/ios",
     "//components/pref_registry",
     "//components/prefs",
+    "//components/rag_ingestion/core",
     "//crypto",
     "//ios/chrome/browser/content_settings/model",
     "//ios/chrome/browser/favicon/model",
@@ -120,8 +159,10 @@ source_set("jatter") {
     "//ios/chrome/browser/shared/model/profile:profile_keyed_service_factory",
     "//ios/chrome/browser/shared/model/web_state_list:web_state_list",
     "//ios/chrome/browser/shared/public/commands:commands",
+    "//ios/web/common:user_agent",
     "//ios/web/public",
     "//ios/web/public/js_messaging",
+    "//ios/web/public/js_messaging:web_view_js_utils",
     "//net",
     "//services/network/public/cpp",
     "//services/network/public/mojom",
@@ -132,4 +173,9 @@ source_set("jatter") {
   ]
 
   public_deps = [ ":jatter_core" ]
+
+  frameworks = [
+    "UIKit.framework",
+    "WebKit.framework",
+  ]
 }

@@ -1,64 +1,107 @@
-// ios/chrome/browser/jatter/rag_ingestion_anon_loader.h
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
 #ifndef IOS_CHROME_BROWSER_JATTER_RAG_INGESTION_ANON_LOADER_H_
 #define IOS_CHROME_BROWSER_JATTER_RAG_INGESTION_ANON_LOADER_H_
 
+#include <memory>
 #include <string>
+
 #include "base/functional/callback.h"
-#include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/time/time.h"
 #include "base/timer/timer.h"
-#include "ios/web/public/web_state_observer.h"
+#include "base/values.h"
+#include "components/rag_ingestion/core/auth_wall_classifier.h"
+#include "components/rag_ingestion/core/page_reading.h"
 #include "url/gurl.h"
 
-class ProfileIOS;
+@class NSError;
+@class NSHTTPURLResponse;
+@class RagIngestionAnonPageDelegate;
+@class WKWebView;
 
-namespace web {
-class WebState;
-class NavigationContext;
-}
-
-// Struct to hold everything we learned from the Anon visit
-struct AnonPageResult {
-  std::string inner_text;
-  int http_status_code = 0; // e.g., 200, 401, 403
-  GURL final_url;           // To detect redirects
-};
-
-// Loads a URL in an Off-The-Record (Incognito) headless WebState
-// and extracts the text using our injected JS feature.
-class AnonPageLoader : public web::WebStateObserver {
+// Loads a URL in a hidden web view with no cookies and reads what an
+// anonymous visitor would see: the URLs it went through, its status and its
+// text.
+//
+// Each load gets a web view of its own with a new non-persistent website data
+// store, so that it shares nothing with the user's tabs, Incognito included,
+// or with other loads, and leaves nothing behind. It reports once, after at
+// most kTimeout, and its owner then deletes it.
+class AnonPageLoader {
  public:
-  using OnLoadedCallback = base::OnceCallback<void(const AnonPageResult&)>;
+  using Callback = base::OnceCallback<void(rag_ingestion::AnonPage)>;
 
-  AnonPageLoader(ProfileIOS* profile, const GURL& url, OnLoadedCallback callback);
-  ~AnonPageLoader() override;
+  static constexpr base::TimeDelta kTimeout = base::Seconds(8);
+
+  struct Params {
+    Params();
+    Params(const Params&);
+    Params& operator=(const Params&);
+    ~Params();
+
+    GURL url;
+    // The user's tab's, so that the site serves the same kind of page.
+    // Empty for WebKit's own.
+    std::string user_agent;
+    // The user's tab's, so that the page lays out the same.
+    int viewport_width = 390;
+    int viewport_height = 844;
+  };
+
+  // `callback` runs in a task of its own, so its owner may delete the loader
+  // from it.
+  AnonPageLoader(Params params, Callback callback);
+  AnonPageLoader(const AnonPageLoader&) = delete;
+  AnonPageLoader& operator=(const AnonPageLoader&) = delete;
+  ~AnonPageLoader();
 
   void Start();
 
+  // For the web view's delegate.
+  void OnMainFrameNavigation(const GURL& url);
+  void OnUrlChanged(const GURL& url);
+  void OnMainFrameResponse(NSHTTPURLResponse* response);
+  bool IsNavigationPending() const { return navigation_pending_; }
+  void OnHttpAuthChallenge();
+  void OnDownload();
+  void OnCommitted();
+  void OnFailedBeforeCommit(NSError* error);
+  void OnContentProcessGone();
+
  private:
-  // web::WebStateObserver implementation
-  void DidFinishNavigation(web::WebState* web_state,
-                           web::NavigationContext* navigation_context) override;
-  void PageLoaded(web::WebState* web_state,
-                  web::PageLoadCompletionStatus load_completion_status) override;
-  void WebStateDestroyed(web::WebState* web_state) override;
+  void AppendToChain(const GURL& url);
+  void Probe(int document);
+  void OnProbed(int document, const base::Value& result);
+  void Extract(int document);
+  void OnExtracted(int document, const base::Value& result);
+  void Evaluate(const char16_t* script,
+                int document,
+                void (AnonPageLoader::*method)(int, const base::Value&));
+  void OnTimeout();
+  void Finish(rag_ingestion::AnonLoadOutcome outcome);
+  void TearDown();
+  void RunCallback();
 
-  void ExecuteExtraction(int attempt = 1);
+  Params params_;
+  Callback callback_;
+  bool finished_ = false;
+  bool committed_ = false;
+  bool navigation_pending_ = false;
+  // Counts committed documents, so that a script's answer about a document
+  // that has since been replaced is dropped.
+  int document_ = 0;
+  rag_ingestion::AnonPage result_;
+  std::unique_ptr<rag_ingestion::TextSettleTracker> tracker_;
 
-  raw_ptr<ProfileIOS> profile_;
-  GURL url_;
-  OnLoadedCallback callback_;
-  
-  // The iOS equivalent of content::WebContents
-  std::unique_ptr<web::WebState> headless_web_state_;
+  WKWebView* __strong web_view_ = nil;
+  RagIngestionAnonPageDelegate* __strong delegate_ = nil;
+  bool observing_url_ = false;
 
-  // State captured during navigation
-  int last_http_status_code_ = 0;
-  GURL last_committed_url_;
-  
-  bool callback_run_ = false;
-
-  base::OneShotTimer extraction_timer_;
+  base::OneShotTimer timeout_;
+  base::OneShotTimer probe_timer_;
   base::WeakPtrFactory<AnonPageLoader> weak_factory_{this};
 };
 

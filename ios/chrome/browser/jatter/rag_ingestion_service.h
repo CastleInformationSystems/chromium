@@ -10,8 +10,10 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "base/containers/circular_deque.h"
 #include "base/containers/unique_ptr_adapters.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -22,9 +24,13 @@
 #include "components/content_settings/core/common/content_settings_pattern.h"
 #include "components/favicon_base/favicon_types.h"
 #include "components/keyed_service/core/keyed_service.h"
+#include "components/rag_ingestion/core/auth_wall_classifier.h"
+#include "components/rag_ingestion/core/detection_caches.h"
+#include "ios/chrome/browser/jatter/rag_ingestion_anon_loader.h"
 #include "ios/chrome/browser/jatter/rag_ingestion_network_client.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 class ProfileIOS;
 
@@ -52,6 +58,9 @@ class RagIngestionService : public KeyedService,
     bool is_learning = false;
     bool is_error = false;
     bool requires_upgrade = false;
+    // The backend couldn't be reached, and this is its last answer, from up
+    // to an hour ago. Good for showing state, not for acting on.
+    bool is_stale = false;
   };
 
   explicit RagIngestionService(ProfileIOS* profile);
@@ -86,6 +95,24 @@ class RagIngestionService : public KeyedService,
 
   void SyncLocalSettingFromBackend(const GURL& url, UserPermission status);
 
+  // --- DETECTION SUPPORT ---
+  // Loads `params.url` with no cookies, at most two at a time per profile,
+  // and reports what an anonymous visitor sees. Returns an ID for
+  // CancelAnonymousCopy().
+  using AnonPageCallback = base::OnceCallback<void(rag_ingestion::AnonPage)>;
+  int LoadAnonymousCopy(AnonPageLoader::Params params,
+                        AnonPageCallback callback);
+  void CancelAnonymousCopy(int request_id);
+
+  // Verdicts of recent checks, shared by the profile's tabs.
+  std::optional<rag_ingestion::Verdict> GetCachedVerdict(const GURL& url);
+  void CacheVerdict(const GURL& url, rag_ingestion::Verdict verdict);
+  void ForgetVerdict(const GURL& url);
+
+  // Records an upload of `text` from `url`. Returns false if the same page
+  // was uploaded unchanged lately.
+  bool RecordIngestion(const GURL& url, std::string_view text);
+
   void OnContentSettingChanged(const ContentSettingsPattern& primary_pattern,
                                const ContentSettingsPattern& secondary_pattern,
                                ContentSettingsTypeSet content_type_set) override;
@@ -94,8 +121,41 @@ class RagIngestionService : public KeyedService,
 
  private:
   void OnBackendResponse(
+      const url::Origin& origin,
       base::OnceCallback<void(BackendPermissionInfo)> client_callback,
       std::optional<base::Value> result);
+
+  static constexpr size_t kMaxAnonymousCopies = 2;
+
+  struct AnonRequest {
+    AnonRequest(int id, AnonPageLoader::Params params,
+                AnonPageCallback callback);
+    AnonRequest(AnonRequest&&);
+    AnonRequest& operator=(AnonRequest&&);
+    ~AnonRequest();
+
+    int id;
+    AnonPageLoader::Params params;
+    AnonPageCallback callback;
+  };
+
+  struct RunningAnonCopy {
+    RunningAnonCopy();
+    RunningAnonCopy(RunningAnonCopy&&);
+    RunningAnonCopy& operator=(RunningAnonCopy&&);
+    ~RunningAnonCopy();
+
+    std::unique_ptr<AnonPageLoader> loader;
+    AnonPageCallback callback;
+  };
+
+  struct CachedPermission {
+    BackendPermissionInfo info;
+    base::TimeTicks fetched;
+  };
+
+  void StartQueuedAnonymousCopies();
+  void OnAnonymousCopyLoaded(int request_id, rag_ingestion::AnonPage page);
 
   void FetchRootPageMetadata(const GURL& root_url, 
                              const GURL& original_url,
@@ -150,6 +210,14 @@ class RagIngestionService : public KeyedService,
   std::unique_ptr<RagIngestionNetworkClient> network_client_;
   
   bool is_updating_from_backend_ = false; 
+
+  std::map<int, RunningAnonCopy> running_anon_copies_;
+  base::circular_deque<AnonRequest> anon_queue_;
+  int next_anon_request_id_ = 1;
+
+  std::map<url::Origin, CachedPermission> permission_cache_;
+  rag_ingestion::VerdictCache verdict_cache_;
+  rag_ingestion::RecentIngestions recent_ingestions_;
 
   base::WeakPtrFactory<RagIngestionService> weak_factory_{this};
 };

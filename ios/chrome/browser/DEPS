@@ -32,6 +32,7 @@ include_rules = [
   "+components/shared_highlighting/core/common",
   "+components/power_bookmarks/core",
   "+components/previous_session_info/previous_session_info.h",
+  "+components/rag_ingestion/core",
   "+components/favicon/ios",
   "+components/favicon_base",
   "+components/feature_engagement",
