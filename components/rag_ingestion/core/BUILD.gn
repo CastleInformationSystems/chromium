@@ -5,7 +5,9 @@
 import("//testing/test.gni")
 
 # Decides whether a page shows login-gated content, and how to read a page
-# for that decision. Pure, so that desktop, Android and iOS share it.
+# for that decision; and keeps the browser's copy of each site's learning
+# permission in step with the backend's. Free of //chrome and //ios, so that
+# desktop, Android and iOS share it.
 static_library("core") {
   sources = [
     "auth_wall_classifier.cc",
@@ -14,10 +16,15 @@ static_library("core") {
     "detection_caches.h",
     "page_reading.cc",
     "page_reading.h",
+    "permission_sync.cc",
+    "permission_sync.h",
+    "site_permission.cc",
+    "site_permission.h",
   ]
 
   deps = [
     "//base:i18n",
+    "//components/prefs",
     "//net",
   ]
 
@@ -33,6 +40,8 @@ test("rag_ingestion_core_unittests") {
     "auth_wall_classifier_unittest.cc",
     "detection_caches_unittest.cc",
     "page_reading_unittest.cc",
+    "permission_sync_unittest.cc",
+    "site_permission_unittest.cc",
   ]
 
   deps = [
@@ -40,6 +49,7 @@ test("rag_ingestion_core_unittests") {
     "//base",
     "//base/test:run_all_unittests",
     "//base/test:test_support",
+    "//components/prefs:test_support",
     "//net",
     "//testing/gtest",
     "//url",

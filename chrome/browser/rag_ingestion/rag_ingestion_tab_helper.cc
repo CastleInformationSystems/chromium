@@ -478,12 +478,12 @@ void RagIngestionTabHelper::OnDeniedSiteStatus(
   if (!service) {
     return;
   }
-  if (info.status == BackendStatus::kKnownAllowed && !info.is_stale &&
-      !info.is_error) {
-    service->SyncLocalSettingFromBackend(url, UserPermission::kGranted);
-    if (service->GetUserPermission(url) != UserPermission::kDenied) {
-      MaybeStartCheck();
-    }
+  // The service copied a fresh answer: the backend may have the site allowed,
+  // or undecided (deleted in the web app), now. A choice to turn it off here
+  // that the backend hasn't confirmed yet stands.
+  if (!info.is_stale && !info.is_error &&
+      service->GetUserPermission(url) != UserPermission::kDenied) {
+    MaybeStartCheck();
     return;
   }
 
@@ -544,16 +544,11 @@ void RagIngestionTabHelper::OnPermissionCheckComplete(
   }
 
   // =========================================================================
-  // 2. CROSS-PLATFORM BUSINESS LOGIC (No UI). A stale answer only shows
-  //    state.
+  // 2. CROSS-PLATFORM BUSINESS LOGIC (No UI). The service has copied a fresh
+  //    answer already. A stale answer only shows state.
   // =========================================================================
-  if (!info.is_stale) {
-    if (info.status == BackendStatus::kKnownAllowed) {
-      service->SyncLocalSettingFromBackend(url, UserPermission::kGranted);
-      AutoIngestGatedPage();
-    } else if (info.status == BackendStatus::kKnownBlocked) {
-      service->SyncLocalSettingFromBackend(url, UserPermission::kDenied);
-    }
+  if (!info.is_stale && info.status == BackendStatus::kKnownAllowed) {
+    AutoIngestGatedPage();
   }
 
   // =========================================================================
@@ -842,6 +837,6 @@ void RagIngestionTabHelper::OnPdfBytesFetched(
   LOG(INFO) << "[RAG] Sending PDF to ingestion pipeline as: " << filename;
 
   // 3. Pass the dynamic filename to the unified ingestion pipeline
-  service->StartDocumentIngestion(url, page_title, *response_body,
+  service->StartDocumentIngestion(url, page_title, std::move(*response_body),
                                   "application/pdf", filename);
 }

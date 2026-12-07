@@ -18,6 +18,7 @@
 #import "base/strings/utf_string_conversions.h"
 #import "base/uuid.h"
 #import "components/prefs/pref_service.h"
+#import "components/rag_ingestion/core/site_permission.h"
 #import "crypto/obsolete/md5.h"
 #import "ios/chrome/browser/jatter/jatter_encryptor.h"
 #import "ios/chrome/browser/jatter/jatter_environment.h"
@@ -119,7 +120,8 @@ void RagIngestionNetworkClient::CheckDomainPermission(const GURL& url, ApiCallba
 
 void RagIngestionNetworkClient::SetIngestionPermission(const GURL& url, 
                                                        RagPermissionStatus permission,
-                                                       const RagSiteMetadata& metadata) {
+                                                       const RagSiteMetadata& metadata,
+                                                       base::OnceCallback<void(bool recorded)> done) {
 #ifndef JATTER_PRODUCTION_MODE                                                        
   LOG(INFO) << "[RAG-iOS] SetIngestionPermission: " << url.spec();
 #endif
@@ -187,7 +189,13 @@ void RagIngestionNetworkClient::SetIngestionPermission(const GURL& url,
       GURL(std::string(jatter::kBaseApiUrl) + "/setIngestionPermission"), 
       "POST",
       std::move(payload), 
-      base::DoNothing());
+      base::BindOnce(
+          [](base::OnceCallback<void(bool)> done,
+             std::optional<base::Value> response) {
+            std::move(done).Run(response &&
+                                rag_ingestion::IsPermissionRecorded(*response));
+          },
+          std::move(done)));
 }
 
 // -----------------------------------------------------------------------------

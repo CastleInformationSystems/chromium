@@ -7,6 +7,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/rag_ingestion/rag_ingestion_service.h"
 #include "components/pref_registry/pref_registry_syncable.h"
+#include "components/rag_ingestion/core/permission_sync.h"
 
 // static
 RagIngestionService* RagIngestionServiceFactory::GetForProfile(Profile* profile) {
@@ -47,4 +48,5 @@ void RagIngestionServiceFactory::RegisterProfilePrefs(
   // Registers the GUID pref with a default empty string value.
   // This prevents the "Preference not registered" crash.
   // registry->RegisterStringPref("beacon.rag_ingestion.profile_guid", "");
+  rag_ingestion::RegisterPermissionSyncPrefs(registry);
 }

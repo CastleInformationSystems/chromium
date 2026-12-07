@@ -212,6 +212,13 @@ void GetContentCategorySetting(const HostContentSettingsMap* map,
                                ContentSettingsType content_type,
                                base::DictValue* object);
 
+// The URL whose `content_type` setting is the one for `origin`. Jatter's site
+// learning (RAG_INGESTION) has one setting per site, as its backend has one
+// permission per site, so a site's www. and http: addresses show and change
+// the same setting.
+GURL GetSettingUrlForOrigin(const GURL& origin,
+                            ContentSettingsType content_type);
+
 // Retrieves the current setting for a given origin, category pair, the source
 // of that setting, and its display name, which will be different if it's an
 // extension. Note this is similar to GetContentCategorySetting() above but this

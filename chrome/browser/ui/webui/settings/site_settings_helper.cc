@@ -57,6 +57,7 @@
 #include "components/permissions/permissions_client.h"
 #include "components/prefs/pref_service.h"
 #include "components/privacy_sandbox/privacy_sandbox_features.h"
+#include "components/rag_ingestion/core/site_permission.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/strings/grit/privacy_sandbox_strings.h"
 #include "components/subresource_filter/content/browser/subresource_filter_content_settings_manager.h"
@@ -1225,6 +1226,17 @@ void GetContentCategorySetting(const HostContentSettingsMap* map,
   }
 }
 
+GURL GetSettingUrlForOrigin(const GURL& origin,
+                            ContentSettingsType content_type) {
+  if (content_type == ContentSettingsType::RAG_INGESTION) {
+    GURL site = rag_ingestion::CanonicalSiteUrl(origin);
+    if (site.is_valid()) {
+      return site;
+    }
+  }
+  return origin;
+}
+
 ContentSetting GetContentSettingForOrigin(Profile* profile,
                                           const HostContentSettingsMap* map,
                                           const GURL& origin,
@@ -1234,8 +1246,9 @@ ContentSetting GetContentSettingForOrigin(Profile* profile,
   // content settings, not just the permissions, plus all the possible sources,
   // and the calls to HostContentSettingsMap should be removed.
   content_settings::SettingInfo info;
+  const GURL setting_url = GetSettingUrlForOrigin(origin, content_type);
   ContentSetting setting =
-      map->GetContentSetting(origin, origin, content_type, &info);
+      map->GetContentSetting(setting_url, setting_url, content_type, &info);
 
   // Retrieve the content setting.
   content::PermissionResult result(

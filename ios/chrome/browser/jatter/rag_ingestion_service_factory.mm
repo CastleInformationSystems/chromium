@@ -6,6 +6,7 @@
 
 #import "components/keyed_service/ios/browser_state_dependency_manager.h"
 #import "components/pref_registry/pref_registry_syncable.h"
+#import "components/rag_ingestion/core/permission_sync.h"
 #import "ios/chrome/browser/content_settings/model/host_content_settings_map_factory.h"
 #import "ios/chrome/browser/jatter/rag_ingestion_network_client.h"
 #import "ios/chrome/browser/jatter/rag_ingestion_service.h"
@@ -43,4 +44,5 @@ void RagIngestionServiceFactory::RegisterProfilePrefs(
     user_prefs::PrefRegistrySyncable* registry) {
   // registry->RegisterStringPref(kRagIngestionProfileGuidPref, std::string()); Registered elsewhere.
   registry->RegisterBooleanPref(prefs::kJatterAlwaysAllowPersonalization, false);
+  rag_ingestion::RegisterPermissionSyncPrefs(registry);
 }

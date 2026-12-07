@@ -22,6 +22,7 @@
 #include "chrome/browser/jatter/jatter_token_storage.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/prefs/pref_service.h" // For storage
+#include "components/rag_ingestion/core/site_permission.h"
 #include "content/public/browser/storage_partition.h"
 #include "crypto/obsolete/md5.h"
 #include "net/base/load_flags.h"
@@ -127,7 +128,8 @@ void RagIngestionNetworkClient::CheckDomainPermission(const GURL& url, ApiCallba
 
 void RagIngestionNetworkClient::SetIngestionPermission(const GURL& url, 
                                                        RagPermissionStatus permission,
-                                                       const RagSiteMetadata& metadata) {
+                                                       const RagSiteMetadata& metadata,
+                                                       base::OnceCallback<void(bool recorded)> done) {
 #ifndef JATTER_PRODUCTION_MODE                                                        
   LOG(INFO) << "[RAG] SetIngestionPermission: " << url.spec();
 #endif
@@ -201,7 +203,13 @@ void RagIngestionNetworkClient::SetIngestionPermission(const GURL& url,
       GURL(std::string(jatter::kBaseApiUrl) + "/setIngestionPermission"), 
       "POST",
       std::move(payload), 
-      base::DoNothing());
+      base::BindOnce(
+          [](base::OnceCallback<void(bool)> done,
+             std::optional<base::Value> response) {
+            std::move(done).Run(response &&
+                                rag_ingestion::IsPermissionRecorded(*response));
+          },
+          std::move(done)));
 }
 
 // -----------------------------------------------------------------------------

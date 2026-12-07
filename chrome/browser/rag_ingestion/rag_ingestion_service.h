@@ -12,8 +12,10 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include "base/callback_list.h"
 #include "base/containers/circular_deque.h"
 #include "base/containers/unique_ptr_adapters.h"
 #include "base/memory/raw_ptr.h"
@@ -22,6 +24,7 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/values.h"
+#include "build/build_config.h"
 #include "chrome/browser/rag_ingestion/rag_ingestion_network_client.h"
 #include "components/content_settings/core/browser/content_settings_observer.h"
 #include "components/content_settings/core/common/content_settings_pattern.h"
@@ -30,6 +33,7 @@
 #include "content/public/browser/download_manager.h"
 #include "components/rag_ingestion/core/auth_wall_classifier.h"
 #include "components/rag_ingestion/core/detection_caches.h"
+#include "components/rag_ingestion/core/permission_sync.h"
 #include "crypto/aead.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "url/gurl.h"
@@ -78,30 +82,38 @@ class RagIngestionService : public KeyedService,
   void Shutdown() override;
 
   // --- FLOW A: CONSENT (User & Disk) ---
-  
-  // Reads from HostContentSettingsMap (Fast, Synchronous)
+
+  // The site's permission in this browser's copy: the RAG_INGESTION content
+  // setting of its rag_ingestion::CanonicalSiteUrl(). The backend is the
+  // source of truth; this is its last answer, or the user's choice here if
+  // the backend hasn't confirmed it yet. Fast and synchronous.
   UserPermission GetUserPermission(const GURL& url);
 
-  // Writes to HostContentSettingsMap AND notifies Backend (Sync)
+  // The user chose `status` for the site of `url` here: the copy changes
+  // now, and the backend is told (see OnContentSettingChanged).
   void SetUserPermission(const GURL& url, UserPermission status);
 
   // --- FLOW B: CAPABILITY (Network) ---
-  
-  // Checks what the backend knows about this profile/domain. Definite answers
-  // are reused for a short while per origin (see the .cc), and the last one
-  // stands in, marked is_stale, when the backend can't be reached.
+
+  // Asks the backend about the site of `url`, and makes the copy match its
+  // answer. The user's choices here that the backend hasn't confirmed stand
+  // instead of its answer, which they're newer than. Definite answers are
+  // reused for a short while per site (see detection_caches.h), and the last
+  // one stands in, marked is_stale, when the backend can't be reached.
   void CheckBackendStatus(
       const GURL& url,
       base::OnceCallback<void(BackendPermissionInfo)> callback);
 
   // --- FLOW C: INGESTION ---
+  // Each upload waits for the backend to allow the site: a copy that says
+  // "allowed" may be out of date.
 
   // Starts the 4-step pipeline: Chunk -> Embed -> Encrypt -> Ingest
   void StartPassiveLearningPipeline(const GURL& url, const std::string& inner_text);
 
   void StartDocumentIngestion(const GURL& url,
-                              const std::string& page_title, 
-                              const std::string& file_bytes, 
+                              const std::string& page_title,
+                              std::string file_bytes,
                               const std::string& mime_type,
                               const std::string& filename);
 
@@ -139,10 +151,8 @@ class RagIngestionService : public KeyedService,
   // way.
   bool RecordIngestion(const GURL& url, std::string_view text);
 
-   // Safely update the local cache without bouncing a network request back to the server
-  void SyncLocalSettingFromBackend(const GURL& url, UserPermission status);
-
-  // Catch changes from chrome://settings
+  // Tells the backend each change the user makes to the copy, here or in
+  // chrome://settings.
   void OnContentSettingChanged(const ContentSettingsPattern& primary_pattern,
                                const ContentSettingsPattern& secondary_pattern,
                                ContentSettingsTypeSet content_type_set) override;
@@ -150,11 +160,69 @@ class RagIngestionService : public KeyedService,
   base::WeakPtr<RagIngestionService> GetWeakPtr() { return weak_factory_.GetWeakPtr(); }
 
  private:
-  // Network Callback wrapper
+  // Network Callback wrapper. `version` is the write queue's version of
+  // `site` when the request went out.
   void OnBackendResponse(
-      const url::Origin& origin,
+      const GURL& site,
+      uint64_t version,
       base::OnceCallback<void(BackendPermissionInfo)> client_callback,
       std::optional<base::Value> result);
+
+  // --- Keeping the copy and the backend in step ---
+
+  // Once the profile is up: moves settings to their sites, checks whose they
+  // are, and sends the choices that didn't reach the backend before.
+  void InitializePermissionSync();
+  // Settings stored under another address of their site (www., http:), as
+  // they were before sites matched the backend's, move to the site's own.
+  void MoveSettingsToSites();
+  // New tokens: maybe a sign-in, maybe another user.
+  void OnTokensChanged();
+  // Another Jatter user signed in: the copy and the choices waiting for the
+  // backend were the last user's.
+  void ForgetPermissions();
+  // Writes the copy for `site` as the backend has it, without telling the
+  // backend.
+  void ApplyBackendPermission(const GURL& site, BackendStatus status);
+
+  // The write queue's sender. An allowed site is sent with its name and icon
+  // when they come within kMetadataDeadline, and without otherwise.
+  void SendPermission(const GURL& site,
+                      rag_ingestion::SitePermission permission,
+                      rag_ingestion::PermissionWriteQueue::SendCallback done);
+  void OnMetadataDeadline(const GURL& site, int wait_id);
+  void SendPermissionToBackend(
+      const GURL& site,
+      RagPermissionStatus status,
+      const RagSiteMetadata& metadata,
+      rag_ingestion::PermissionWriteQueue::SendCallback done);
+
+  // Runs `callback` with whether the backend allows learning the site of
+  // `url`: after the user's choice to allow it here reaches the backend, or
+  // from the backend's answer. Never from the copy alone.
+  void WhenUploadAllowed(const GURL& url,
+                         base::OnceCallback<void(bool)> callback);
+  void UploadFilteredPageIfAllowed(const GURL& url,
+                                   const std::string& page_title,
+                                   std::string filtered_mhtml,
+                                   bool allowed);
+  void IngestDocumentIfAllowed(const GURL& url,
+                               const std::string& page_title,
+                               std::string file_bytes,
+                               const std::string& mime_type,
+                               const std::string& filename,
+                               bool allowed);
+  void ChunkDocumentIfAllowed(const GURL& url,
+                              std::string inner_text,
+                              bool allowed);
+
+#if !BUILDFLAG(IS_ANDROID)
+  // An open tab showing the site, for the name and icon sent with an allowed
+  // site; an empty URL if there's none.
+  std::pair<GURL, std::string> FindOpenPage(const GURL& site);
+  // Shows the user's choice for `site` in its tabs' icons.
+  void UpdateTabsForSite(const GURL& site, UserPermission status);
+#endif
 
   // One reusable partition for anonymous copies, and the load using it.
   struct AnonSlot {
@@ -217,7 +285,8 @@ class RagIngestionService : public KeyedService,
                          RagSiteMetadata metadata, 
                          std::optional<std::string> response_body);
 
-  // The final step that actually calls the Network Client
+  // The end of the metadata fetches for an allowed site: sends it, unless
+  // kMetadataDeadline already did.
   void FinalizePermissionGrant(const GURL& url, RagPermissionStatus status, const RagSiteMetadata& metadata);
 
   // Parsing Helpers
@@ -271,12 +340,31 @@ class RagIngestionService : public KeyedService,
   base::circular_deque<AnonRequest> anon_queue_;
   int next_anon_request_id_ = 1;
 
-  std::map<url::Origin, CachedPermission> permission_cache_;
+  // By rag_ingestion::CanonicalSiteUrl().
+  std::map<GURL, CachedPermission> permission_cache_;
   rag_ingestion::VerdictCache verdict_cache_;
   rag_ingestion::RecentIngestions recent_ingestions_;
 
-  // Prevents infinite loops when syncing
-  bool is_updating_from_backend_ = false; 
+  // The user's choices on their way to the backend.
+  std::unique_ptr<rag_ingestion::PermissionWriteQueue> write_queue_;
+  base::CallbackListSubscription tokens_subscription_;
+
+  // An allowed site's send, waiting for its name and icon.
+  struct MetadataWait {
+    MetadataWait();
+    MetadataWait(MetadataWait&&);
+    MetadataWait& operator=(MetadataWait&&);
+    ~MetadataWait();
+    int id = 0;
+    rag_ingestion::PermissionWriteQueue::SendCallback done;
+  };
+  std::map<GURL, MetadataWait> metadata_waits_;
+  int last_metadata_wait_id_ = 0;
+
+  // Set while this class writes the copy itself (the backend's answer, a
+  // setting moved to its site, another user's forgotten), so that the write
+  // isn't taken for the user's choice and sent back to the backend.
+  bool updating_copy_ = false;
 
   base::WeakPtrFactory<RagIngestionService> weak_factory_{this};
 };

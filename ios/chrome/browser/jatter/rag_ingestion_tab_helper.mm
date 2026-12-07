@@ -445,12 +445,12 @@ void RagIngestionTabHelper::OnDeniedSiteStatus(
   if (!service) {
     return;
   }
-  if (info.status == BackendStatus::kKnownAllowed && !info.is_stale &&
-      !info.is_error) {
-    service->SyncLocalSettingFromBackend(url, UserPermission::kGranted);
-    if (service->GetUserPermission(url) != UserPermission::kDenied) {
-      MaybeStartCheck();
-    }
+  // The service copied a fresh answer: the backend may have the site allowed,
+  // or undecided (deleted in the web app), now. A choice to turn it off here
+  // that the backend hasn't confirmed yet stands.
+  if (!info.is_stale && !info.is_error &&
+      service->GetUserPermission(url) != UserPermission::kDenied) {
+    MaybeStartCheck();
     return;
   }
   SetIconState(IconState::kDisabled);
@@ -508,20 +508,19 @@ void RagIngestionTabHelper::OnPermissionCheckComplete(
     return;
   }
 
+  // The service has copied the answer already.
   if (info.status == BackendStatus::kKnownAllowed) {
-    service->SyncLocalSettingFromBackend(url, UserPermission::kGranted);
     SetIconState(IconState::kActive);
     AutoIngestGatedPage(host);
     return;
   }
   if (info.status == BackendStatus::kKnownBlocked) {
-    service->SyncLocalSettingFromBackend(url, UserPermission::kDenied);
     SetIconState(IconState::kDisabled);
     return;
   }
 
-  // The backend hasn't decided: the user's setting here, or the first-run
-  // choice to allow every site.
+  // The backend hasn't decided, and so the setting here is undecided too:
+  // the first-run choice to allow every site, or the user's.
   ProfileIOS* profile =
       ProfileIOS::FromBrowserState(web_state_->GetBrowserState());
   const bool always_allow =

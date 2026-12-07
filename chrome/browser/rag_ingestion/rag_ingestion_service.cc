@@ -5,6 +5,7 @@
 #include "chrome/browser/rag_ingestion/rag_ingestion_service.h"
 
 #include <string_view>
+#include <tuple>
 
 #include "base/auto_reset.h"
 #include "base/base64.h"
@@ -40,6 +41,7 @@
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/favicon/core/favicon_service.h"
+#include "components/rag_ingestion/core/site_permission.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/service_process_host.h"
 #include "content/public/browser/storage_partition.h"
@@ -66,9 +68,112 @@ inline sandbox::mojom::Sandbox GetServiceSandboxType<rag_ingestion::mojom::PdfTe
 
 namespace {
 
+using rag_ingestion::CanonicalSiteUrl;
 using rag_ingestion::kAllowedPermissionCacheDuration;
 using rag_ingestion::kBlockedPermissionCacheDuration;
 using rag_ingestion::kMaxStalePermissionAge;
+using rag_ingestion::SitePermission;
+using UserPermission = RagIngestionService::UserPermission;
+using BackendStatus = RagIngestionService::BackendStatus;
+
+// How long an allowed site's permission waits for the site's name and icon
+// before it's sent without them. A choice made after it waits this long too.
+constexpr base::TimeDelta kMetadataDeadline = base::Seconds(5);
+
+ContentSetting ToContentSetting(UserPermission permission) {
+  switch (permission) {
+    case UserPermission::kGranted:
+      return CONTENT_SETTING_ALLOW;
+    case UserPermission::kDenied:
+      return CONTENT_SETTING_BLOCK;
+    case UserPermission::kUndecided:
+      return CONTENT_SETTING_DEFAULT;
+  }
+}
+
+UserPermission ToUserPermission(ContentSetting setting) {
+  if (setting == CONTENT_SETTING_ALLOW) {
+    return UserPermission::kGranted;
+  }
+  if (setting == CONTENT_SETTING_BLOCK) {
+    return UserPermission::kDenied;
+  }
+  return UserPermission::kUndecided;
+}
+
+UserPermission ToUserPermission(BackendStatus status) {
+  switch (status) {
+    case BackendStatus::kKnownAllowed:
+      return UserPermission::kGranted;
+    case BackendStatus::kKnownBlocked:
+      return UserPermission::kDenied;
+    case BackendStatus::kUnknown:
+      return UserPermission::kUndecided;
+  }
+}
+
+BackendStatus ToBackendStatus(UserPermission permission) {
+  switch (permission) {
+    case UserPermission::kGranted:
+      return BackendStatus::kKnownAllowed;
+    case UserPermission::kDenied:
+      return BackendStatus::kKnownBlocked;
+    case UserPermission::kUndecided:
+      return BackendStatus::kUnknown;
+  }
+}
+
+SitePermission ToSitePermission(UserPermission permission) {
+  switch (permission) {
+    case UserPermission::kGranted:
+      return SitePermission::kAllowed;
+    case UserPermission::kDenied:
+      return SitePermission::kDenied;
+    case UserPermission::kUndecided:
+      return SitePermission::kUndecided;
+  }
+}
+
+BackendStatus ToBackendStatus(SitePermission permission) {
+  switch (permission) {
+    case SitePermission::kAllowed:
+      return BackendStatus::kKnownAllowed;
+    case SitePermission::kDenied:
+      return BackendStatus::kKnownBlocked;
+    case SitePermission::kUndecided:
+      return BackendStatus::kUnknown;
+  }
+}
+
+RagPermissionStatus ToRagPermissionStatus(SitePermission permission) {
+  switch (permission) {
+    case SitePermission::kAllowed:
+      return RagPermissionStatus::kAllowed;
+    case SitePermission::kDenied:
+      return RagPermissionStatus::kDenied;
+    case SitePermission::kUndecided:
+      return RagPermissionStatus::kUndecided;
+  }
+}
+
+// What a site's settings under several addresses add up to: blocked if any
+// blocks it, so that nothing is learned before the backend is asked.
+void LogUploadNotAllowed(const GURL& url) {
+#ifndef JATTER_PRODUCTION_MODE
+  LOG(INFO) << "[RAG] Not uploading: the backend doesn't allow learning "
+            << url.host();
+#endif
+}
+
+ContentSetting CombineSettings(ContentSetting a, ContentSetting b) {
+  if (a == CONTENT_SETTING_BLOCK || b == CONTENT_SETTING_BLOCK) {
+    return CONTENT_SETTING_BLOCK;
+  }
+  if (a == CONTENT_SETTING_ALLOW || b == CONTENT_SETTING_ALLOW) {
+    return CONTENT_SETTING_ALLOW;
+  }
+  return CONTENT_SETTING_DEFAULT;
+}
 
 constexpr size_t kMaxFilteredPageBytes = 10 * 1024 * 1024;
 
@@ -154,9 +259,20 @@ RagIngestionService::AnonRequest& RagIngestionService::AnonRequest::operator=(
     AnonRequest&&) = default;
 RagIngestionService::AnonRequest::~AnonRequest() = default;
 
+RagIngestionService::MetadataWait::MetadataWait() = default;
+RagIngestionService::MetadataWait::MetadataWait(MetadataWait&&) = default;
+RagIngestionService::MetadataWait& RagIngestionService::MetadataWait::operator=(
+    MetadataWait&&) = default;
+RagIngestionService::MetadataWait::~MetadataWait() = default;
+
 RagIngestionService::RagIngestionService(Profile* profile)
     : profile_(profile) {
   network_client_ = std::make_unique<RagIngestionNetworkClient>(profile);
+  // The queue is this class's, and gone with it.
+  write_queue_ = std::make_unique<rag_ingestion::PermissionWriteQueue>(
+      profile_->GetPrefs(),
+      base::BindRepeating(&RagIngestionService::SendPermission,
+                          base::Unretained(this)));
   // StartServiceLoops();
   if (HostContentSettingsMap* map = HostContentSettingsMapFactory::GetForProfile(profile_)) {
       map->AddObserver(this);
@@ -165,6 +281,10 @@ RagIngestionService::RagIngestionService(Profile* profile)
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(&RagIngestionService::InitializeDownloadObserver,
+                     weak_factory_.GetWeakPtr()));
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&RagIngestionService::InitializePermissionSync,
                      weak_factory_.GetWeakPtr()));
 }
 
@@ -178,6 +298,11 @@ RagIngestionService::BackendPermissionInfo::~BackendPermissionInfo() = default;
 void RagIngestionService::Shutdown() {  
   // Cancel and clean up any pending concurrent network requests
   metadata_loaders_.clear();
+
+  // Choices still waiting for the backend are in prefs, for the next start.
+  tokens_subscription_ = {};
+  metadata_waits_.clear();
+  write_queue_.reset();
 
   // Close the hidden pages before the profile goes.
   anon_queue_.clear();
@@ -217,100 +342,317 @@ std::string RagIngestionService::GetPrivateKeyBase64() const {
 
 RagIngestionService::UserPermission RagIngestionService::GetUserPermission(const GURL& url) {
   HostContentSettingsMap* map = HostContentSettingsMapFactory::GetForProfile(profile_);
-  if (!map) return UserPermission::kUndecided;
-
-  // Unwrap blob:/filesystem: URLs and strip paths to get the pure base domain
-  // e.g., "blob:https://github.com/123" -> "https://github.com/"
-  GURL origin_url = url::Origin::Create(url).GetURL();
-
-  ContentSetting setting = map->GetContentSetting(origin_url, origin_url, ContentSettingsType::RAG_INGESTION);
-  
-  if (setting == CONTENT_SETTING_ALLOW) return UserPermission::kGranted;
-  if (setting == CONTENT_SETTING_BLOCK) return UserPermission::kDenied;
-  return UserPermission::kUndecided;
+  // One setting per site, as the backend keeps one permission per site.
+  const GURL site = CanonicalSiteUrl(url);
+  if (!map || !site.is_valid()) {
+    return UserPermission::kUndecided;
+  }
+  return ToUserPermission(
+      map->GetContentSetting(site, site, ContentSettingsType::RAG_INGESTION));
 }
 
 void RagIngestionService::SetUserPermission(const GURL& url, UserPermission status) {
-  if (!url.is_valid()) return;
-
-  ContentSetting setting = CONTENT_SETTING_DEFAULT;
-  switch (status) {
-    case UserPermission::kGranted: setting = CONTENT_SETTING_ALLOW; break;
-    case UserPermission::kDenied: setting = CONTENT_SETTING_BLOCK; break;
-    case UserPermission::kUndecided: setting = CONTENT_SETTING_DEFAULT; break;
+  HostContentSettingsMap* map = HostContentSettingsMapFactory::GetForProfile(profile_);
+  const GURL site = CanonicalSiteUrl(url);
+  if (!map || !site.is_valid()) {
+    return;
   }
-
-  if (HostContentSettingsMap* map = HostContentSettingsMapFactory::GetForProfile(profile_)) {
-    // THIS automatically triggers OnContentSettingChanged() synchronously
-    map->SetContentSettingDefaultScope(url, url, ContentSettingsType::RAG_INGESTION, setting);
-  }
+  // Calls OnContentSettingChanged() at once, which tells the backend.
+  map->SetContentSettingDefaultScope(site, site,
+                                     ContentSettingsType::RAG_INGESTION,
+                                     ToContentSetting(status));
 }
 
-// 3. Add the safe-sync helper
-void RagIngestionService::SyncLocalSettingFromBackend(const GURL& url, UserPermission status) {
-    // Temporarily sets is_updating_from_backend_ to true for the duration of this scope
-    base::AutoReset<bool> scope(&is_updating_from_backend_, true);
-    SetUserPermission(url, status);
-}
-
-// 4. Implement the Observer (Fixes Bug 1 and Bug 2)
 void RagIngestionService::OnContentSettingChanged(
     const ContentSettingsPattern& primary_pattern,
     const ContentSettingsPattern& secondary_pattern,
     ContentSettingsTypeSet content_type_set) {
+  if (!content_type_set.Contains(ContentSettingsType::RAG_INGESTION) ||
+      updating_copy_ || !write_queue_) {
+    return;
+  }
+  HostContentSettingsMap* map = HostContentSettingsMapFactory::GetForProfile(profile_);
+  const GURL changed(primary_pattern.ToString());
+  const GURL site = CanonicalSiteUrl(changed);
+  if (!map || !changed.is_valid() || !site.is_valid()) {
+    // Many sites at once, such as every site's setting cleared. That clears
+    // the copy, not the user's choices: the backend's answers fill it again.
+    permission_cache_.clear();
+    return;
+  }
 
-  // Only care about our specific setting
-  if (!content_type_set.Contains(ContentSettingsType::RAG_INGESTION)) return;
+  if (primary_pattern != ContentSettingsPattern::FromURLNoWildcard(site)) {
+    // Set under another address of the site, as chrome://settings may: moved
+    // to the site's own, which is the one read.
+    const ContentSetting setting = map->GetContentSetting(
+        changed, changed, ContentSettingsType::RAG_INGESTION);
+    base::AutoReset<bool> updating(&updating_copy_, true);
+    map->SetContentSettingCustomScope(primary_pattern, secondary_pattern,
+                                      ContentSettingsType::RAG_INGESTION,
+                                      CONTENT_SETTING_DEFAULT);
+    map->SetContentSettingDefaultScope(
+        site, site, ContentSettingsType::RAG_INGESTION,
+        ToContentSetting(ToUserPermission(setting)));
+  }
 
-  // Ignore changes triggered by a backend sync (prevents infinite loop)
-  if (is_updating_from_backend_) return;
-
-  // The user changed a site: ask the backend afresh.
-  permission_cache_.clear();
-
-  GURL url(primary_pattern.ToString());
-  if (!url.is_valid()) return;
-
-  UserPermission status = GetUserPermission(url);
-  std::string active_tab_title;
+  const UserPermission status = GetUserPermission(site);
+  // The backend's last answer about the site predates this choice.
+  permission_cache_.erase(site);
+  write_queue_->Add(site, ToSitePermission(status));
 #if !BUILDFLAG(IS_ANDROID)
-  // Loop through all tabs to update UI AND grab title
-  for (BrowserWindowInterface* bwi : GetAllBrowserWindowInterfaces()) {
-    Browser* browser = bwi->GetBrowserForMigrationOnly();
-    for (int i = 0; i < browser->tab_strip_model()->count(); ++i) {
-      content::WebContents* wc = browser->tab_strip_model()->GetWebContentsAt(i);
-      
-      if (wc && wc->GetLastCommittedURL().DeprecatedGetOriginAsURL() == url.DeprecatedGetOriginAsURL()) {
-        
-        // Grab the title from the renderer (Solves SPA and Auth-Wall issues!)
-        // We only need to grab it once, so check if it's empty
-        if (active_tab_title.empty()) {
-            active_tab_title = base::UTF16ToUTF8(wc->GetTitle());
-        }
+  UpdateTabsForSite(site, status);
+#endif
+}
 
-        // Update the Jatter Popup icon state
-        if (auto* controller = RagIngestionPageActionController::FromWebContents(wc)) {
-          if (status == UserPermission::kGranted) controller->ShowActiveState();
-          else if (status == UserPermission::kDenied) controller->ShowDisabledState();
-          else controller->ShowOfferState();
-        }
+#if !BUILDFLAG(IS_ANDROID)
+void RagIngestionService::UpdateTabsForSite(const GURL& site,
+                                            UserPermission status) {
+  for (BrowserWindowInterface* bwi : GetAllBrowserWindowInterfaces()) {
+    if (bwi->GetProfile() != profile_) {
+      continue;
+    }
+    TabStripModel* tabs = bwi->GetBrowserForMigrationOnly()->tab_strip_model();
+    for (int i = 0; i < tabs->count(); ++i) {
+      content::WebContents* wc = tabs->GetWebContentsAt(i);
+      if (!wc || CanonicalSiteUrl(wc->GetLastCommittedURL()) != site) {
+        continue;
+      }
+      if (auto* controller = RagIngestionPageActionController::FromWebContents(wc)) {
+        if (status == UserPermission::kGranted) controller->ShowActiveState();
+        else if (status == UserPermission::kDenied) controller->ShowDisabledState();
+        else controller->ShowOfferState();
       }
     }
   }
-#endif
+}
 
-  // Sync to Backend immediately
-  if (network_client_) {
-    if (status == UserPermission::kGranted) {
-      // Pass the safely extracted title down the chain!
-      FetchRootPageMetadata(url.DeprecatedGetOriginAsURL(), url, active_tab_title);
-    } else {
-      RagPermissionStatus net_status = (status == UserPermission::kDenied) 
-                                       ? RagPermissionStatus::kDenied 
-                                       : RagPermissionStatus::kUndecided;
-      FinalizePermissionGrant(url, net_status, {}); 
+std::pair<GURL, std::string> RagIngestionService::FindOpenPage(
+    const GURL& site) {
+  for (BrowserWindowInterface* bwi : GetAllBrowserWindowInterfaces()) {
+    if (bwi->GetProfile() != profile_) {
+      continue;
+    }
+    TabStripModel* tabs = bwi->GetBrowserForMigrationOnly()->tab_strip_model();
+    for (int i = 0; i < tabs->count(); ++i) {
+      content::WebContents* wc = tabs->GetWebContentsAt(i);
+      // The renderer's title is right for single-page apps and login walls.
+      if (wc && CanonicalSiteUrl(wc->GetLastCommittedURL()) == site) {
+        return {wc->GetLastCommittedURL(), base::UTF16ToUTF8(wc->GetTitle())};
+      }
     }
   }
+  return {GURL(), std::string()};
+}
+#endif
+
+// ===========================================================================
+// KEEPING THE COPY AND THE BACKEND IN STEP
+// ===========================================================================
+
+void RagIngestionService::InitializePermissionSync() {
+  if (!write_queue_) {
+    return;
+  }
+  MoveSettingsToSites();
+  tokens_subscription_ =
+      JatterTokenStorage::GetOrCreate(profile_)->AddTokensChangedCallback(
+          base::BindRepeating(
+              [](base::WeakPtr<RagIngestionService> service) {
+                // Not from inside the token storage's update.
+                base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                    FROM_HERE,
+                    base::BindOnce(&RagIngestionService::OnTokensChanged,
+                                   service));
+              },
+              weak_factory_.GetWeakPtr()));
+  OnTokensChanged();
+}
+
+void RagIngestionService::MoveSettingsToSites() {
+  HostContentSettingsMap* map = HostContentSettingsMapFactory::GetForProfile(profile_);
+  if (!map) {
+    return;
+  }
+  // Settings under other addresses of a site, and what they add up to.
+  std::vector<std::pair<ContentSettingsPattern, ContentSettingsPattern>> strays;
+  std::map<GURL, ContentSetting> combined;
+  std::map<GURL, ContentSetting> own;
+  for (const ContentSettingPatternSource& rule :
+       map->GetSettingsForOneType(ContentSettingsType::RAG_INGESTION)) {
+    if (rule.source != content_settings::ProviderType::kPrefProvider) {
+      continue;
+    }
+    const GURL url(rule.primary_pattern.ToString());
+    const GURL site = CanonicalSiteUrl(url);
+    if (!url.is_valid() || !site.is_valid()) {
+      continue;
+    }
+    if (rule.primary_pattern == ContentSettingsPattern::FromURLNoWildcard(site)) {
+      own[site] = rule.GetContentSetting();
+      continue;
+    }
+    strays.emplace_back(rule.primary_pattern, rule.secondary_pattern);
+    auto [it, inserted] = combined.try_emplace(site, rule.GetContentSetting());
+    if (!inserted) {
+      it->second = CombineSettings(it->second, rule.GetContentSetting());
+    }
+  }
+  if (strays.empty()) {
+    return;
+  }
+  // Only the copy changes: the backend has one permission for the site
+  // already, which its next answer brings.
+  base::AutoReset<bool> updating(&updating_copy_, true);
+  for (const auto& [primary, secondary] : strays) {
+    map->SetContentSettingCustomScope(primary, secondary,
+                                      ContentSettingsType::RAG_INGESTION,
+                                      CONTENT_SETTING_DEFAULT);
+  }
+  for (const auto& [site, setting] : combined) {
+    auto it = own.find(site);
+    map->SetContentSettingDefaultScope(
+        site, site, ContentSettingsType::RAG_INGESTION,
+        it == own.end() ? setting : CombineSettings(setting, it->second));
+  }
+}
+
+void RagIngestionService::OnTokensChanged() {
+  if (!write_queue_) {
+    return;
+  }
+  if (!rag_ingestion::ClaimPermissionsForUser(
+          profile_->GetPrefs(),
+          JatterTokenStorage::GetOrCreate(profile_)->GetUid())) {
+    ForgetPermissions();
+  }
+  // Maybe a sign-in, which the choices waiting for the backend needed.
+  write_queue_->SendAll();
+}
+
+void RagIngestionService::ForgetPermissions() {
+#ifndef JATTER_PRODUCTION_MODE
+  LOG(INFO) << "[RAG] Another Jatter user signed in: forgetting the site "
+               "permissions of the last one.";
+#endif
+  write_queue_->Clear();
+  permission_cache_.clear();
+  metadata_waits_.clear();
+  if (HostContentSettingsMap* map =
+          HostContentSettingsMapFactory::GetForProfile(profile_)) {
+    base::AutoReset<bool> updating(&updating_copy_, true);
+    map->ClearSettingsForOneType(ContentSettingsType::RAG_INGESTION);
+  }
+}
+
+void RagIngestionService::ApplyBackendPermission(const GURL& site,
+                                                 BackendStatus status) {
+  HostContentSettingsMap* map = HostContentSettingsMapFactory::GetForProfile(profile_);
+  const UserPermission permission = ToUserPermission(status);
+  if (!map || GetUserPermission(site) == permission) {
+    return;
+  }
+  base::AutoReset<bool> updating(&updating_copy_, true);
+  map->SetContentSettingDefaultScope(site, site,
+                                     ContentSettingsType::RAG_INGESTION,
+                                     ToContentSetting(permission));
+}
+
+void RagIngestionService::SendPermission(
+    const GURL& site,
+    SitePermission permission,
+    rag_ingestion::PermissionWriteQueue::SendCallback done) {
+  if (permission != SitePermission::kAllowed) {
+    SendPermissionToBackend(site, ToRagPermissionStatus(permission),
+                            RagSiteMetadata(), std::move(done));
+    return;
+  }
+  // The web app lists the site by its name and icon. The queue sends one
+  // permission per site at a time, so a site has one wait at most.
+  const int wait_id = ++last_metadata_wait_id_;
+  MetadataWait& wait = metadata_waits_[site];
+  wait.id = wait_id;
+  wait.done = std::move(done);
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&RagIngestionService::OnMetadataDeadline,
+                     weak_factory_.GetWeakPtr(), site, wait_id),
+      kMetadataDeadline);
+
+  GURL page_url;
+  std::string title;
+#if !BUILDFLAG(IS_ANDROID)
+  std::tie(page_url, title) = FindOpenPage(site);
+#endif
+  if (!page_url.is_valid()) {
+    page_url = site;
+  }
+  FetchRootPageMetadata(page_url.DeprecatedGetOriginAsURL(), page_url, title);
+}
+
+void RagIngestionService::OnMetadataDeadline(const GURL& site, int wait_id) {
+  auto it = metadata_waits_.find(site);
+  if (it == metadata_waits_.end() || it->second.id != wait_id) {
+    return;
+  }
+  rag_ingestion::PermissionWriteQueue::SendCallback done =
+      std::move(it->second.done);
+  metadata_waits_.erase(it);
+  SendPermissionToBackend(site, RagPermissionStatus::kAllowed,
+                          RagSiteMetadata(), std::move(done));
+}
+
+void RagIngestionService::SendPermissionToBackend(
+    const GURL& site,
+    RagPermissionStatus status,
+    const RagSiteMetadata& metadata,
+    rag_ingestion::PermissionWriteQueue::SendCallback done) {
+  if (!network_client_) {
+    std::move(done).Run(false);
+    return;
+  }
+  network_client_->SetIngestionPermission(site, status, metadata,
+                                          std::move(done));
+}
+
+void RagIngestionService::WhenUploadAllowed(
+    const GURL& url,
+    base::OnceCallback<void(bool)> callback) {
+  const GURL site = CanonicalSiteUrl(url);
+  if (!write_queue_ || !site.is_valid()) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(callback), false));
+    return;
+  }
+  if (std::optional<SitePermission> pending = write_queue_->GetPending(site)) {
+    if (*pending != SitePermission::kAllowed) {
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(std::move(callback), false));
+      return;
+    }
+    // Just allowed here. The backend refuses uploads for a site until it has
+    // the permission, so the upload follows it there.
+    write_queue_->WhenSent(
+        site, base::BindOnce(
+                  [](base::WeakPtr<RagIngestionService> service, GURL url,
+                     base::OnceCallback<void(bool)> callback, bool sent) {
+                    if (!service || !sent) {
+                      std::move(callback).Run(false);
+                      return;
+                    }
+                    service->WhenUploadAllowed(url, std::move(callback));
+                  },
+                  weak_factory_.GetWeakPtr(), url, std::move(callback)));
+    return;
+  }
+  CheckBackendStatus(
+      url, base::BindOnce(
+               [](base::OnceCallback<void(bool)> callback,
+                  BackendPermissionInfo info) {
+                 std::move(callback).Run(
+                     info.status == BackendStatus::kKnownAllowed &&
+                     !info.is_stale && !info.is_error);
+               },
+               std::move(callback)));
 }
 
 // ===========================================================================
@@ -320,14 +662,16 @@ void RagIngestionService::OnContentSettingChanged(
 void RagIngestionService::CheckBackendStatus(
     const GURL& url,
     base::OnceCallback<void(BackendPermissionInfo)> callback) {
-  
-  if (!network_client_) {
-    std::move(callback).Run(BackendPermissionInfo()); // Returns default (kUnknown)
+  const GURL site = CanonicalSiteUrl(url);
+  if (!network_client_ || !write_queue_ || !site.is_valid()) {
+    BackendPermissionInfo info;
+    info.is_error = true;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(callback), info));
     return;
   }
 
-  url::Origin origin = url::Origin::Create(url);
-  auto cached = permission_cache_.find(origin);
+  auto cached = permission_cache_.find(site);
   if (cached != permission_cache_.end()) {
     const BackendPermissionInfo& info = cached->second.info;
     base::TimeDelta max_age = info.status == BackendStatus::kKnownAllowed
@@ -343,23 +687,25 @@ void RagIngestionService::CheckBackendStatus(
 
   // Ask Network Client
   network_client_->CheckDomainPermission(
-      url,
-      base::BindOnce(&RagIngestionService::OnBackendResponse,
-                     weak_factory_.GetWeakPtr(), origin,
-                     std::move(callback)));
+      url, base::BindOnce(&RagIngestionService::OnBackendResponse,
+                          weak_factory_.GetWeakPtr(), site,
+                          write_queue_->GetVersion(site), std::move(callback)));
 }
 
 void RagIngestionService::OnBackendResponse(
-    const url::Origin& origin,
+    const GURL& site,
+    uint64_t version,
     base::OnceCallback<void(BackendPermissionInfo)> client_callback,
     std::optional<base::Value> result) {
-  
-  BackendPermissionInfo info; 
+  BackendPermissionInfo info;
 
-  if (!result || !result->is_dict()) {
+  // Only a real answer counts: an error's JSON isn't "undecided".
+  const std::optional<SitePermission> permission =
+      result ? rag_ingestion::ParsePermissionAnswer(*result) : std::nullopt;
+  if (!permission || !write_queue_) {
     // [REQ 8] Network or parsing error occurred
     LOG(ERROR) << "[RAG] getIngestionPermission API failed.";
-    auto cached = permission_cache_.find(origin);
+    auto cached = permission_cache_.find(site);
     if (cached != permission_cache_.end() &&
         base::TimeTicks::Now() - cached->second.fetched <
             kMaxStalePermissionAge) {
@@ -373,14 +719,7 @@ void RagIngestionService::OnBackendResponse(
   }
 
   const auto& dict = result->GetDict();
-    
-  // Parse Status
-  const std::string* str = dict.FindString("permission");
-  if (str) {
-    if (*str == "allowed") info.status = BackendStatus::kKnownAllowed;
-    else if (*str == "denied") info.status = BackendStatus::kKnownBlocked;
-    else if (*str == "undecided") info.status = BackendStatus::kUnknown; 
-  }
+  info.status = ToBackendStatus(*permission);
 
   // Parse specific UI keys
   if (const std::string* host = dict.FindString("canonicalHost")) info.canonical_host = *host;
@@ -420,10 +759,23 @@ void RagIngestionService::OnBackendResponse(
 #ifndef JATTER_PRODUCTION_MODE
   LOG(INFO) << "[RAG] Backend Status Check: " << (int)info.status;
 #endif
+  if (write_queue_->GetPending(site) ||
+      write_queue_->GetVersion(site) != version) {
+    // The user chose a permission here since the question went out, or the
+    // backend hasn't confirmed their choice: theirs is newer than this
+    // answer, and stands instead of it.
+    info.status = ToBackendStatus(GetUserPermission(site));
+    std::move(client_callback).Run(info);
+    return;
+  }
+
+  // The backend is the source of truth: the copy follows it, "undecided"
+  // (a site deleted in the web app) included.
+  ApplyBackendPermission(site, info.status);
   if (info.status == BackendStatus::kUnknown) {
-    permission_cache_.erase(origin);
+    permission_cache_.erase(site);
   } else {
-    permission_cache_[origin] = {info, base::TimeTicks::Now()};
+    permission_cache_[site] = {info, base::TimeTicks::Now()};
   }
   std::move(client_callback).Run(info);
 }
@@ -558,7 +910,9 @@ void RagIngestionService::FetchRootPageMetadata(const GURL& root_url,
 
   auto loader = network::SimpleURLLoader::Create(std::move(resource_request), 
                                                  kMetadataTrafficAnnotation);
-                                                 
+  // The permission is sent without metadata after this anyway.
+  loader->SetTimeoutDuration(kMetadataDeadline);
+
   // Grab the raw pointer before moving ownership into the set
   network::SimpleURLLoader* loader_ptr = loader.get();
   metadata_loaders_.insert(std::move(loader));
@@ -750,6 +1104,7 @@ void RagIngestionService::FetchManifest(const GURL& original_url,
                                 ->GetURLLoaderFactoryForBrowserProcess();
 
   auto loader = network::SimpleURLLoader::Create(std::move(request), kMetadataTrafficAnnotation);
+  loader->SetTimeoutDuration(kMetadataDeadline);
   network::SimpleURLLoader* loader_ptr = loader.get();
   metadata_loaders_.insert(std::move(loader));
   
@@ -812,9 +1167,16 @@ void RagIngestionService::OnManifestFetched(network::SimpleURLLoader* loader_ptr
 void RagIngestionService::FinalizePermissionGrant(const GURL& url, 
                                                   RagPermissionStatus status, 
                                                   const RagSiteMetadata& metadata) {
-  if (network_client_) {
-    network_client_->SetIngestionPermission(url, status, metadata);
+  const GURL site = CanonicalSiteUrl(url);
+  auto it = metadata_waits_.find(site);
+  if (it == metadata_waits_.end()) {
+    // kMetadataDeadline sent it without.
+    return;
   }
+  rag_ingestion::PermissionWriteQueue::SendCallback done =
+      std::move(it->second.done);
+  metadata_waits_.erase(it);
+  SendPermissionToBackend(site, status, metadata, std::move(done));
 }
 
 // --- Parsing Helpers (Simple String Search) ---
@@ -1035,6 +1397,21 @@ void RagIngestionService::UploadFilteredPage(const GURL& url,
 #endif
     return;
   }
+  WhenUploadAllowed(
+      url, base::BindOnce(&RagIngestionService::UploadFilteredPageIfAllowed,
+                          weak_factory_.GetWeakPtr(), url, page_title,
+                          std::move(filtered_mhtml)));
+}
+
+void RagIngestionService::UploadFilteredPageIfAllowed(
+    const GURL& url,
+    const std::string& page_title,
+    std::string filtered_mhtml,
+    bool allowed) {
+  if (!allowed) {
+    LogUploadNotAllowed(url);
+    return;
+  }
   if (!network_client_) {
     return;
   }
@@ -1046,7 +1423,7 @@ void RagIngestionService::UploadFilteredPage(const GURL& url,
 
 void RagIngestionService::StartDocumentIngestion(const GURL& url,
                                                  const std::string& page_title,
-                                                 const std::string& file_bytes, 
+                                                 std::string file_bytes,
                                                  const std::string& mime_type,
                                                  const std::string& filename) {
   // 1. HARD CEILING: Prevent OOM crashes on massive MHTML blobs (e.g., > 50MB)
@@ -1055,6 +1432,22 @@ void RagIngestionService::StartDocumentIngestion(const GURL& url,
   if (file_bytes.size() > kMaxProcessableBytes) {
     LOG(WARNING) << "[RAG] File catastrophically large (" << file_bytes.size() 
                  << " bytes). Skipping to prevent memory exhaustion.";
+    return;
+  }
+  WhenUploadAllowed(
+      url, base::BindOnce(&RagIngestionService::IngestDocumentIfAllowed,
+                          weak_factory_.GetWeakPtr(), url, page_title,
+                          std::move(file_bytes), mime_type, filename));
+}
+
+void RagIngestionService::IngestDocumentIfAllowed(const GURL& url,
+                                                  const std::string& page_title,
+                                                  std::string file_bytes,
+                                                  const std::string& mime_type,
+                                                  const std::string& filename,
+                                                  bool allowed) {
+  if (!allowed) {
+    LogUploadNotAllowed(url);
     return;
   }
 
@@ -1109,6 +1502,19 @@ void RagIngestionService::OnDocumentParsed(const GURL& url, std::optional<base::
 
 void RagIngestionService::StartPassiveLearningPipeline(const GURL& url, 
                                                        const std::string& inner_text) {
+  if (!network_client_) return;
+  WhenUploadAllowed(
+      url, base::BindOnce(&RagIngestionService::ChunkDocumentIfAllowed,
+                          weak_factory_.GetWeakPtr(), url, inner_text));
+}
+
+void RagIngestionService::ChunkDocumentIfAllowed(const GURL& url,
+                                                 std::string inner_text,
+                                                 bool allowed) {
+  if (!allowed) {
+    LogUploadNotAllowed(url);
+    return;
+  }
   if (!network_client_) return;
 
   std::string private_key = GetRawPrivateKeyBase64();
@@ -1445,7 +1851,7 @@ void RagIngestionService::OnDownloadUpdated(download::DownloadItem* item) {
                   base::BindOnce(
                       [](base::WeakPtr<RagIngestionService> svc, GURL url, std::string mime, std::string fname, std::string bytes) {
                           if (svc && !bytes.empty()) {
-                              svc->StartDocumentIngestion(url, fname, bytes, mime, fname);
+                              svc->StartDocumentIngestion(url, fname, std::move(bytes), mime, fname);
                           }
                       }, weak_factory_.GetWeakPtr(), granted_origin, mime_type, filename) // Pass the original granted origin to the backend!
               );

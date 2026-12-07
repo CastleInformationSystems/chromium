@@ -62,10 +62,12 @@ class RagIngestionNetworkClient {
   void CheckDomainPermission(const GURL& url, ApiCallback callback);
 
   // API: POST /setIngestionPermission
-  // Sends the user's decision + metadata to the backend.
-  void SetIngestionPermission(const GURL& url, 
+  // Sends the user's decision + metadata to the backend. `done` runs with
+  // whether the backend recorded it.
+  void SetIngestionPermission(const GURL& url,
                               RagPermissionStatus permission,
-                              const RagSiteMetadata& metadata);
+                              const RagSiteMetadata& metadata,
+                              base::OnceCallback<void(bool recorded)> done);
 
   // --- Flow C APIs (Passive Learning) ---
 

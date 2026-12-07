@@ -1709,8 +1709,10 @@ void SiteSettingsHandler::HandleSetOriginPermissions(
                                ContentSettingsType::NOTIFICATIONS),
         /*new_setting_value=*/setting);
 
-    map->SetContentSettingDefaultScope(origin, origin, content_type, setting,
-                                       constraints);
+    const GURL setting_url =
+        site_settings::GetSettingUrlForOrigin(origin, content_type);
+    map->SetContentSettingDefaultScope(setting_url, setting_url, content_type,
+                                       setting, constraints);
 
     const content_settings::WebsiteSettingsInfo::ScopingType scoping_type =
         content_settings::WebsiteSettingsRegistry::GetInstance()

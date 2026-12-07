@@ -67,6 +67,12 @@ void JatterTokenStorage::SetTokens(const std::string& id_token, const std::strin
     current_uid_ = new_uid;
   }
   SaveToPrefs();
+  tokens_changed_callbacks_.Notify();
+}
+
+base::CallbackListSubscription JatterTokenStorage::AddTokensChangedCallback(
+    base::RepeatingClosure callback) {
+  return tokens_changed_callbacks_.Add(std::move(callback));
 }
 
 void JatterTokenStorage::SetPrivateKey(const std::string& private_key) {

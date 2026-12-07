@@ -3,6 +3,8 @@
 
 #include <string>
 #include <optional>
+
+#include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/supports_user_data.h"
 
@@ -19,6 +21,13 @@ class JatterTokenStorage : public base::SupportsUserData::Data {
   void SetPrivateKeySignature(const std::string& signature);
 
   std::optional<std::string> GetRawPrivateKey() const;
+  // The Jatter user the tokens are for; empty until the web app signs in.
+  const std::string& GetUid() const { return current_uid_; }
+
+  // Runs `callback` after SetTokens(): a sign-in, another user, or a refresh.
+  base::CallbackListSubscription AddTokensChangedCallback(
+      base::RepeatingClosure callback);
+
   std::string GetIdToken() const;
   std::string GetRefreshToken() const;
   std::optional<std::string> GetPrivateKey() const;
@@ -40,6 +49,8 @@ class JatterTokenStorage : public base::SupportsUserData::Data {
 
   std::optional<std::string> private_key_;
   std::optional<std::string> signature_;
+
+  base::RepeatingClosureList tokens_changed_callbacks_;
 };
 
 #endif  // IOS_CHROME_BROWSER_JATTER_JATTER_TOKEN_STORAGE_H_
