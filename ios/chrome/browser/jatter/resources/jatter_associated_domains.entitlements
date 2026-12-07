@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Universal Links: shared Jatter links on the web app's host open in the
+       app. Which paths, and which apps, is set by the host's
+       /.well-known/apple-app-site-association. -->
+  <key>com.apple.developer.associated-domains</key>
+  <array>
+    <string>applinks:${JATTER_APP_HOST}</string>
+  </array>
+</dict>
+</plist>

@@ -2780,7 +2780,16 @@ public class ExternalNavigationHandler implements ExternalNavigationHelper {
      * handlers are intent handlers which handle only a few URLs (e.g. google maps or youtube).
      */
     private int countSpecializedHandlers(List<ResolveInfo> infos) {
-        return getSpecializedHandlersWithFilter(infos, null).size();
+        // Jatter: the browser claims App Links on its own web app's host (AppLinkDispatcher in
+        // chrome/android/java/AndroidManifest.xml), which makes it a specialized handler there.
+        // A web navigation it is already loading must not be handed back to it as an intent, which
+        // would open the link in a new tab, so it doesn't count.
+        String selfPackageName = assumeNonNull(mDelegate.getContext()).getPackageName();
+        int count = 0;
+        for (String packageName : getSpecializedHandlersWithFilter(infos, null)) {
+            if (!selfPackageName.equals(packageName)) count++;
+        }
+        return count;
     }
 
     /** Returns the subset of {@params infos} that are specialized intent handlers. */

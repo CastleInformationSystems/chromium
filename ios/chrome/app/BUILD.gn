@@ -349,6 +349,9 @@ compile_entitlements("entitlements") {
       "//ios/chrome/browser/jatter/resources/jatter_web_browser.entitlements",
     ]
   }
+  if (jatter_enable_app_links) {
+    entitlements_templates += [ "//ios/chrome/browser/jatter/resources/jatter_associated_domains.entitlements" ]
+  }
   if (ios_chrome_entitlements_additions != []) {
     entitlements_templates += ios_chrome_entitlements_additions
   }
@@ -358,7 +361,10 @@ compile_entitlements("entitlements") {
   if (use_blink) {
     entitlements_templates += [ "//content/app/ios/appex/app.entitlements" ]
   }
-  substitutions = [ "IOS_BUNDLE_ID_PREFIX=$ios_app_bundle_id_prefix" ]
+  substitutions = [
+    "IOS_BUNDLE_ID_PREFIX=$ios_app_bundle_id_prefix",
+    "JATTER_APP_HOST=$jatter_app_host",
+  ]
   output_name = "$target_gen_dir/$chromium_short_name.entitlements"
 }
 

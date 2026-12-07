@@ -2,5 +2,31 @@
 
 declare_args() {
   # This acts as the global source of truth for the environment
-  jatter_build_environment = "staging" 
+  jatter_build_environment = "staging"
+}
+
+declare_args() {
+  # Whether the mobile apps claim Jatter's shared links on the web app's host:
+  # Universal Links on iOS (the associated-domains entitlement) and App Links
+  # on Android (a verified intent filter). Turn it off for a signed iOS build
+  # whose provisioning profile lacks the Associated Domains capability.
+  jatter_enable_app_links = true
+}
+
+# The web app's host and the mobile apps' bundle ID / package name in each
+# environment. Like chrome/browser/jatter/BUILD.gn and
+# ios/chrome/browser/jatter/BUILD.gn, anything other than "development" or
+# "staging" is production. The hosts must match kAppHost in
+# chrome/browser/jatter/jatter_environment.h and
+# ios/chrome/browser/jatter/jatter_environment.h, and the IDs must match the
+# web app's /.well-known/apple-app-site-association and assetlinks.json.
+if (jatter_build_environment == "development") {
+  jatter_app_host = "beacon-development-46c50.firebaseapp.com"
+  jatter_app_id = "site.beacon.development"
+} else if (jatter_build_environment == "staging") {
+  jatter_app_host = "beacon-staging-df5f2.firebaseapp.com"
+  jatter_app_id = "site.beacon.staging"
+} else {
+  jatter_app_host = "chat.jatter.ai"
+  jatter_app_id = "site.beacon.app"
 }

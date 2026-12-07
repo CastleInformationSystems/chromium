@@ -389,6 +389,35 @@ by a child template that "extends" this file.
                 android:resource="@xml/searchable" />
         </activity-alias>
 
+        <!-- Jatter: App Links. Shared Jatter links on the web app's host open
+             in Jatter even when another browser is the default. A separate
+             alias, so that Android sees this host-specific filter on its own
+             instead of the browser's generic http/https filter above. The
+             host's /.well-known/assetlinks.json must name this package and its
+             signing key. Keep the paths in step with its
+             apple-app-site-association. -->
+        {% set jatter_app_host = jatter_app_host|default('') %}
+        {% set jatter_enable_app_links = jatter_enable_app_links|default('false') %}
+        {% if jatter_enable_app_links == "true" and jatter_app_host %}
+        <activity-alias android:name="org.chromium.chrome.browser.jatter.AppLinkDispatcher"
+            android:targetActivity="org.chromium.chrome.browser.document.ChromeLauncherActivity"
+            android:exported="true">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="{{ jatter_app_host }}" />
+                <data android:pathPrefix="/share/" />
+                <data android:pathPrefix="/shared/" />
+                <data android:path="/invite" />
+                <data android:pathPrefix="/invite/" />
+                <data android:pathPrefix="/apps/" />
+                <data android:pathPrefix="/places/" />
+            </intent-filter>
+        </activity-alias>
+        {% endif %}
+
         <activity android:name="org.chromium.chrome.browser.media.MediaLauncherActivity"
             android:theme="@style/Theme.BrowserUI.NoDisplay"
             android:excludeFromRecents="true"

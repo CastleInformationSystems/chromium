@@ -7,6 +7,7 @@ import("//base/android/linker/config.gni")
 import("//base/android/resource_exclusions.gni")
 import("//build/config/android/rules.gni")
 import("//build/config/compiler/compiler.gni")
+import("//build/config/jatter_args.gni")
 import("//build/config/locales.gni")
 import("//build/toolchain/gcc_toolchain.gni")
 import("//chrome/android/modules/chrome_bundle_tmpl.gni")
@@ -22,8 +23,11 @@ import("channel.gni")
 declare_args() {
   # Android package name to use when compiling the public chrome targets
   # (chrome_public_apk, trichrome_chrome_bundle, etc. as well as the
-  # *_bundle variants). This defaults to the Chromium browser package name.
-  chrome_public_manifest_package = "site.beacon.staging"
+  # *_bundle variants). Jatter: the environment's ID (site.beacon.*), which the
+  # web app's assetlinks.json names, so App Links verify. A store build must
+  # come out as exactly site.beacon.app: a channel other than "default" (or
+  # use_stable_package_name_for_trichrome) adds a suffix below.
+  chrome_public_manifest_package = jatter_app_id
   if (use_stable_package_name_for_trichrome) {
     chrome_public_manifest_package += ".stable"
   } else if (android_channel != "default") {
@@ -35,6 +39,8 @@ chrome_public_test_manifest_package = "org.chromium.chrome.tests"
 
 default_chrome_public_jinja_variables = [
   "channel=$android_channel",
+  "jatter_app_host=$jatter_app_host",
+  "jatter_enable_app_links=$jatter_enable_app_links",
   "enable_cardboard=$enable_cardboard",
   "enable_vr=$enable_vr",
   "enable_openxr=$enable_openxr",

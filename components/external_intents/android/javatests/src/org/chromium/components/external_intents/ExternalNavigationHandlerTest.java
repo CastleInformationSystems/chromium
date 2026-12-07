@@ -3074,6 +3074,30 @@ public class ExternalNavigationHandlerTest {
 
     @Test
     @SmallTest
+    public void testSelfOnlySpecializedHandler_StaysInTab() {
+        // Jatter: the browser's own App Links make it a specialized handler for its web app's
+        // host. A link there it is loading stays in the tab instead of coming back as an intent.
+        mDelegate.add(new IntentActivity(YOUTUBE_URL, SELF_PACKAGE_NAME));
+
+        checkUrl(YOUTUBE_URL, redirectHandlerForLinkClick())
+                .expecting(OverrideUrlLoadingResultType.NO_OVERRIDE, IGNORE);
+    }
+
+    @Test
+    @SmallTest
+    public void testSelfAndOtherSpecializedHandlers_LaunchesIntent() {
+        // Another app that claims the URL still gets it, as without the browser's own claim.
+        mDelegate.add(new IntentActivity(YOUTUBE_URL, SELF_PACKAGE_NAME));
+        mDelegate.add(new IntentActivity(YOUTUBE_URL, YOUTUBE_PACKAGE_NAME));
+
+        checkUrl(YOUTUBE_URL, redirectHandlerForLinkClick())
+                .expecting(
+                        OverrideUrlLoadingResultType.OVERRIDE_WITH_EXTERNAL_INTENT,
+                        START_OTHER_ACTIVITY);
+    }
+
+    @Test
+    @SmallTest
     public void testExpiredNavigationChain() {
         mDelegate.add(new IntentActivity(YOUTUBE_MOBILE_URL, YOUTUBE_PACKAGE_NAME));
 

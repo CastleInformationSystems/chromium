@@ -7,6 +7,7 @@ import("//build/config/apple/symbols.gni")
 import("//build/config/chrome_build.gni")
 import("//build/config/ios/config.gni")
 import("//build/config/ios/ios_sdk.gni")
+import("//build/config/jatter_args.gni")
 
 assert(target_platform == "iphoneos",
        "This file must be included only on iOS phone builds.")
@@ -113,9 +114,9 @@ declare_args() {
   # Enable memory debugging.
   ios_enable_memory_debugging = !is_chrome_branded
 
-  # The iOS app bundle id.
-  ios_chromium_bundle_id =
-      "$ios_app_bundle_id_prefix$apple_mobile_app_bundle_id_suffix"
+  # The iOS app bundle id. Jatter: the environment's ID (site.beacon.*), which
+  # the web app's apple-app-site-association names, so Universal Links match.
+  ios_chromium_bundle_id = jatter_app_id
 
   # Path to a PrivacyInfo.xcprivacy file to be included in app extensions.
   ios_app_extension_privacy_manifest = ""
